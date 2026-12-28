@@ -17,8 +17,8 @@ use crate::actions::{
     ActualSize, CopyImage, Escape, FirstImage, FitWindow, LastImage, NextImage, OpenAssociations,
     OpenEditor, OpenExport, OpenExternalEditor, OpenFile, OpenFolder, PrevImage, PrintImage,
     RenameFile, RotateCcw, RotateCw, ToggleAlwaysOnTop, ToggleAnimation, ToggleCheckerboard,
-    ToggleFilmstrip, ToggleFitOrActual, ToggleFramelessFit, ToggleFullscreen, ToggleInfo,
-    ToggleSlideshow, ToggleTheme, TrashImage, ZoomIn, ZoomOut,
+    ToggleFilmstrip, ToggleFramelessFit, ToggleFullscreen, ToggleInfo, ToggleSlideshow,
+    ToggleTheme, TrashImage, ZoomIn, ZoomOut,
 };
 use crate::cache::THUMBNAIL_MAX_EDGE;
 use crate::decoder::Rotation;
@@ -321,11 +321,6 @@ impl Render for ViewRsApp {
                     this.set_actual_size(w, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleFitOrActual, w, cx| {
-                if !this.has_modal_dialog() {
-                    this.toggle_fit_actual(w, cx);
-                }
-            }))
             .on_action(cx.listener(|this, _: &ToggleFramelessFit, w, cx| {
                 if !this.has_modal_dialog() {
                     this.toggle_frameless_fit(w, cx);
@@ -421,6 +416,7 @@ impl Render for ViewRsApp {
                 }
                 this.mark_active();
                 this.show_filmstrip = !this.show_filmstrip;
+                this.thumb_poll_generation = this.thumb_poll_generation.wrapping_add(1);
                 this.persist_settings();
                 if this.show_filmstrip && this.files.len() >= 2 {
                     this.thumb_loader.schedule(&this.files, this.current_index);

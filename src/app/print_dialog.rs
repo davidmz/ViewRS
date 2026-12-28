@@ -30,10 +30,10 @@ impl ViewRsApp {
         self.print_selected.clear();
         self.print_selected.insert(self.current_index);
         self.print_preview_cursor = 0;
+        self.print_preview_gen = self.print_preview_gen.wrapping_add(1);
         self.print_preview_image = Some(Arc::clone(image));
         self.print_show_picker = false;
         self.show_print_dialog = true;
-        self.print_submitting = false;
         self.printers_loading = true;
         cx.notify();
 
@@ -81,6 +81,8 @@ impl ViewRsApp {
     }
 
     fn refresh_print_preview_image(&mut self, cx: &mut Context<Self>) {
+        self.print_preview_gen = self.print_preview_gen.wrapping_add(1);
+        let generation = self.print_preview_gen;
         let indices = self.selected_print_indices();
         if indices.is_empty() {
             self.print_preview_cursor = 0;
@@ -109,6 +111,9 @@ impl ViewRsApp {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
+                if !app.show_print_dialog || app.print_preview_gen != generation {
+                    return;
+                }
                 let current_indices = app.selected_print_indices();
                 if current_indices.get(app.print_preview_cursor) == Some(&target_idx)
                     && let Ok(img) = result
@@ -122,9 +127,12 @@ impl ViewRsApp {
     }
 
     pub(super) fn close_print_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.print_submitting {
+            return;
+        }
         if self.show_print_dialog {
             self.show_print_dialog = false;
-            self.print_submitting = false;
+            self.print_preview_gen = self.print_preview_gen.wrapping_add(1);
             self.print_show_picker = false;
             let old_preview = self.print_preview_image.take();
             self.drop_preview_texture_if_unique(old_preview, cx);
@@ -192,9 +200,11 @@ impl ViewRsApp {
                 app.mark_active();
                 match result {
                     Ok(message) => {
+                        app.print_preview_gen = app.print_preview_gen.wrapping_add(1);
                         app.show_print_dialog = false;
                         app.print_show_picker = false;
-                        app.print_preview_image = None;
+                        let old_preview = app.print_preview_image.take();
+                        app.drop_preview_texture_if_unique(old_preview, cx);
                         app.show_toast(message, false, cx);
                     }
                     Err(err) => {

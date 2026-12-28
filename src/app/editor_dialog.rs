@@ -14,12 +14,31 @@ use super::ViewRsApp;
 use super::theme::{CropDragMode, ThemeMode, ThemePalette};
 use super::widgets::{editor_stepper_row, option_chip};
 use crate::decoder::Rotation;
-use crate::editor::{self, CropAspect, CropRect, EditAdjustments, ExportFormat, ExportSettings};
+use crate::editor::{
+    self, CropAspect, CropRect, EditAdjustments, ExportFormat, ExportSettings, ResizePreset,
+};
 use crate::i18n::Locale;
 
 impl ViewRsApp {
+    fn scaled_editor_preview_base(base: &Arc<image::RgbaImage>) -> Arc<image::RgbaImage> {
+        const MAX_EDGE: u32 = 900;
+        if base.width().max(base.height()) > MAX_EDGE {
+            let (tw, th) =
+                ResizePreset::MaxEdge(MAX_EDGE).target_dimensions(base.width(), base.height());
+            Arc::new(image::imageops::resize(
+                base.as_ref(),
+                tw,
+                th,
+                image::imageops::FilterType::Triangle,
+            ))
+        } else {
+            Arc::clone(base)
+        }
+    }
+
     pub(super) fn open_editor_dialog(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
+        let source_path = self.files.get(self.current_index).cloned();
         let Some(image) = self.load_current_full_image() else {
             let locale = self.locale();
             self.show_toast(
@@ -35,13 +54,15 @@ impl ViewRsApp {
             return;
         };
         let base_rgba = Arc::new(image.to_rgba_image());
+        let preview_base = Self::scaled_editor_preview_base(&base_rgba);
         self.editor_edits = EditAdjustments::default();
-        self.editor_preview = Some(editor::build_editor_preview(
-            &base_rgba,
-            &self.editor_edits,
-            900,
-        ));
+        let preview = editor::build_editor_preview(&preview_base, &self.editor_edits, 900);
+        if let Some(old) = self.editor_preview.replace(preview) {
+            cx.drop_image(old, None);
+        }
         self.editor_base_rgba = Some(base_rgba);
+        self.editor_preview_base = Some(preview_base);
+        self.editor_source_path = source_path;
         self.editor_crop_drag = None;
         self.editor_saving = false;
         self.show_editor_dialog = true;
@@ -58,11 +79,13 @@ impl ViewRsApp {
             cx.drop_image(old, None);
         }
         self.editor_base_rgba = None;
+        self.editor_preview_base = None;
+        self.editor_source_path = None;
         cx.notify();
     }
 
     fn refresh_editor_preview(&mut self, cx: &mut Context<Self>) {
-        if let Some(ref base) = self.editor_base_rgba {
+        if let Some(base) = &self.editor_preview_base {
             let next = editor::build_editor_preview(base, &self.editor_edits, 900);
             if let Some(old) = self.editor_preview.replace(next) {
                 cx.drop_image(old, None);
@@ -79,9 +102,12 @@ impl ViewRsApp {
             Rotation::Cw90 => image::imageops::rotate90(base.as_ref()),
             Rotation::Ccw90 => image::imageops::rotate270(base.as_ref()),
         };
+        let rotated = Arc::new(rotated);
+        let preview_base = Self::scaled_editor_preview_base(&rotated);
         self.editor_edits.crop = CropRect::full();
         self.editor_edits.crop_aspect = CropAspect::Free;
-        self.editor_base_rgba = Some(Arc::new(rotated));
+        self.editor_base_rgba = Some(rotated);
+        self.editor_preview_base = Some(preview_base);
         self.refresh_editor_preview(cx);
     }
 
@@ -104,6 +130,8 @@ impl ViewRsApp {
                     cx.drop_image(old, None);
                 }
                 self.editor_base_rgba = None;
+                self.editor_preview_base = None;
+                self.editor_source_path = None;
                 self.show_toast(
                     locale.pick(
                         "已复制图片",
@@ -132,7 +160,7 @@ impl ViewRsApp {
         if self.editor_saving {
             return;
         }
-        let Some(path) = self.files.get(self.current_index).cloned() else {
+        let Some(path) = self.editor_source_path.clone() else {
             return;
         };
         let Some(base) = self.editor_base_rgba.clone() else {
@@ -176,6 +204,8 @@ impl ViewRsApp {
                             cx.drop_image(old, None);
                         }
                         app.editor_base_rgba = None;
+                        app.editor_preview_base = None;
+                        app.editor_source_path = None;
                         if did_overwrite {
                             app.cache.invalidate_path(&path);
                             app.thumbs.invalidate_path(&path);

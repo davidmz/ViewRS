@@ -28,10 +28,14 @@ impl ViewRsApp {
                 .await;
             let should_check = this
                 .update(cx, |app, _cx| {
-                    app.settings.auto_check_updates
+                    let should = app.settings.auto_check_updates
                         && app.available_update.is_none()
                         && !app.update_checking
-                        && updater::should_auto_check_now()
+                        && updater::should_auto_check_now();
+                    if should {
+                        app.update_checking = true;
+                    }
+                    should
                 })
                 .unwrap_or(false);
             if !should_check {
@@ -42,14 +46,16 @@ impl ViewRsApp {
                 .background_executor()
                 .spawn(async move { updater::check_for_updates() })
                 .await;
-            if let Ok(Some(info)) = result {
-                let _ = this.update(cx, |app, cx| {
-                    if app.settings.auto_check_updates && app.available_update.is_none() {
-                        app.available_update = Some(info);
-                        cx.notify();
-                    }
-                });
-            }
+            let _ = this.update(cx, |app, cx| {
+                app.update_checking = false;
+                if let Ok(Some(info)) = result
+                    && app.settings.auto_check_updates
+                    && app.available_update.is_none()
+                {
+                    app.available_update = Some(info);
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -238,6 +244,9 @@ impl ViewRsApp {
         self.theme = ThemeMode::Dark;
         self.show_checkerboard = self.settings.show_checkerboard;
         self.show_filmstrip = self.settings.show_filmstrip;
+        if !self.show_filmstrip {
+            self.thumb_poll_generation = self.thumb_poll_generation.wrapping_add(1);
+        }
         settings::save_settings(&self.settings);
         let locale = self.locale();
         self.show_toast(

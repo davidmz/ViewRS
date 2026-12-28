@@ -13,7 +13,7 @@ use gpui::{
 use super::ViewRsApp;
 use super::theme::{ThemeMode, ThemePalette};
 use super::widgets::option_chip;
-use crate::decoder::DecodedImage;
+use crate::decoder::{self, DecodedImage, Rotation};
 use crate::editor::{self, ExportFormat, ExportSettings, ResizePreset};
 use crate::i18n::Locale;
 
@@ -49,10 +49,18 @@ impl ViewRsApp {
             };
         }
         self.export_selected.clear();
-        self.export_selected.insert(self.current_index);
+        if from_editor
+            && let Some(path) = self.editor_source_path.as_ref()
+            && let Some(idx) = self.files.iter().position(|p| p == path)
+        {
+            self.export_selected.insert(idx);
+        } else {
+            self.export_selected.insert(self.current_index);
+        }
         self.export_preview_cursor = 0;
         self.export_show_picker = false;
         self.export_submitting = false;
+        self.export_preview_gen = self.export_preview_gen.wrapping_add(1);
         self.export_preview_image = Some(Arc::clone(image));
         self.show_export_dialog = true;
         cx.notify();
@@ -62,11 +70,21 @@ impl ViewRsApp {
         if self.export_submitting {
             return;
         }
+        let from_editor = self.export_from_editor;
+        self.export_preview_gen = self.export_preview_gen.wrapping_add(1);
         self.show_export_dialog = false;
         self.export_from_editor = false;
         self.export_show_picker = false;
         let old_preview = self.export_preview_image.take();
         self.drop_preview_texture_if_unique(old_preview, cx);
+        if from_editor {
+            self.editor_base_rgba = None;
+            self.editor_preview_base = None;
+            self.editor_source_path = None;
+            if let Some(old) = self.editor_preview.take() {
+                cx.drop_image(old, None);
+            }
+        }
         self.flush_evicted_textures(cx);
         cx.notify();
     }
@@ -100,6 +118,8 @@ impl ViewRsApp {
     }
 
     fn refresh_export_preview_image(&mut self, cx: &mut Context<Self>) {
+        self.export_preview_gen = self.export_preview_gen.wrapping_add(1);
+        let generation = self.export_preview_gen;
         let selected = self.selected_export_indices();
         if selected.is_empty() {
             return;
@@ -127,6 +147,9 @@ impl ViewRsApp {
                 return;
             };
             let _ = this.update(cx, |app, cx| {
+                if !app.show_export_dialog || app.export_preview_gen != generation {
+                    return;
+                }
                 let sel = app.selected_export_indices();
                 if sel.get(app.export_preview_cursor).copied() == Some(idx) {
                     app.export_preview_image = Some(decoded);
@@ -173,8 +196,23 @@ impl ViewRsApp {
                 .as_ref()
                 .map(|img| img.to_rgba_image())
         } else {
-            self.load_current_full_image()
-                .map(|img| img.to_rgba_image())
+            let selected = self.selected_export_indices();
+            let preview_idx = selected
+                .get(
+                    self.export_preview_cursor
+                        .min(selected.len().saturating_sub(1)),
+                )
+                .copied()
+                .unwrap_or(self.current_index);
+            self.files.get(preview_idx).and_then(|path| {
+                let mut full = decoder::decode_file_full(path).ok()?;
+                if preview_idx == self.current_index {
+                    for _ in 0..(self.rotation_turns % 4) {
+                        full = full.rotated(Rotation::Cw90);
+                    }
+                }
+                Some(full.to_rgba_image())
+            })
         };
         let Some(rgba) = base_rgba else {
             return;
@@ -196,10 +234,21 @@ impl ViewRsApp {
         let locale = self.locale();
         match Clipboard::new().and_then(|mut cb| cb.set_image(img_data)) {
             Ok(()) => {
+                let from_editor = self.export_from_editor;
+                self.export_preview_gen = self.export_preview_gen.wrapping_add(1);
                 self.show_export_dialog = false;
                 self.export_from_editor = false;
                 self.export_show_picker = false;
-                self.export_preview_image = None;
+                let old_preview = self.export_preview_image.take();
+                self.drop_preview_texture_if_unique(old_preview, cx);
+                if from_editor {
+                    self.editor_base_rgba = None;
+                    self.editor_preview_base = None;
+                    self.editor_source_path = None;
+                    if let Some(old) = self.editor_preview.take() {
+                        cx.drop_image(old, None);
+                    }
+                }
                 self.show_toast(
                     locale.pick(
                         "已复制图片",
@@ -234,7 +283,7 @@ impl ViewRsApp {
         }
         let from_editor = self.export_from_editor;
         let targets: Vec<(PathBuf, Option<image::RgbaImage>)> = if from_editor {
-            let Some(path) = self.files.get(self.current_index).cloned() else {
+            let Some(path) = self.editor_source_path.clone() else {
                 return;
             };
             let Some(base) = self.editor_base_rgba.as_ref() else {
@@ -315,10 +364,21 @@ impl ViewRsApp {
                                 Locale::JaJp => format!("{count} 枚の画像を一括変換しました"),
                             }
                         };
+                        let was_from_editor = app.export_from_editor;
+                        app.export_preview_gen = app.export_preview_gen.wrapping_add(1);
                         app.show_export_dialog = false;
                         app.export_from_editor = false;
                         app.export_show_picker = false;
-                        app.export_preview_image = None;
+                        let old_preview = app.export_preview_image.take();
+                        app.drop_preview_texture_if_unique(old_preview, cx);
+                        if was_from_editor {
+                            app.editor_base_rgba = None;
+                            app.editor_preview_base = None;
+                            app.editor_source_path = None;
+                            if let Some(old) = app.editor_preview.take() {
+                                cx.drop_image(old, None);
+                            }
+                        }
                         app.show_toast(msg, false, cx);
                     }
                     Err(err) => {

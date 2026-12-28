@@ -52,6 +52,7 @@ pub struct ViewRsApp {
     current_index: usize,
     rotation_turns: u8,
     current_image: Option<Arc<DecodedImage>>,
+    displayed_path: Option<PathBuf>,
     loading_preview: Option<(Arc<RenderImage>, f32, f32)>,
     load_error: Option<String>,
     metadata: Option<ImageMetadata>,
@@ -107,6 +108,7 @@ pub struct ViewRsApp {
     print_selected: BTreeSet<usize>,
     print_preview_cursor: usize,
     print_preview_image: Option<Arc<DecodedImage>>,
+    print_preview_gen: u64,
     print_show_picker: bool,
     anim_playing: bool,
     anim_frame_idx: usize,
@@ -122,11 +124,14 @@ pub struct ViewRsApp {
     export_selected: BTreeSet<usize>,
     export_preview_cursor: usize,
     export_preview_image: Option<Arc<DecodedImage>>,
+    export_preview_gen: u64,
     export_show_picker: bool,
     export_submitting: bool,
     export_from_editor: bool,
     show_editor_dialog: bool,
     editor_base_rgba: Option<Arc<image::RgbaImage>>,
+    editor_preview_base: Option<Arc<image::RgbaImage>>,
+    editor_source_path: Option<PathBuf>,
     editor_edits: EditAdjustments,
     editor_preview: Option<Arc<RenderImage>>,
     editor_crop_drag: Option<CropDragMode>,
@@ -140,7 +145,9 @@ pub struct ViewRsApp {
     assoc_notice: Option<String>,
     assoc_last_refreshed: Option<Instant>,
     show_trash_confirm: bool,
+    delete_target_path: Option<PathBuf>,
     show_rename_dialog: bool,
+    rename_target_path: Option<PathBuf>,
     rename_focus: FocusHandle,
     rename_stem: String,
     rename_ext: String,
@@ -152,6 +159,7 @@ pub struct ViewRsApp {
     settings_tab: SettingsTab,
     load_generation: u64,
     scan_generation: u64,
+    scan_in_flight: bool,
     full_res_loading_gen: Option<u64>,
     last_nav_dir: i8,
     last_nav_step_at: Option<Instant>,
@@ -196,6 +204,7 @@ impl ViewRsApp {
             current_index: 0,
             rotation_turns: 0,
             current_image: None,
+            displayed_path: None,
             loading_preview: None,
             load_error: None,
             metadata: None,
@@ -259,6 +268,7 @@ impl ViewRsApp {
             print_selected: BTreeSet::new(),
             print_preview_cursor: 0,
             print_preview_image: None,
+            print_preview_gen: 0,
             print_show_picker: false,
             anim_playing: settings.anim_auto_play,
             anim_frame_idx: 0,
@@ -274,11 +284,14 @@ impl ViewRsApp {
             export_selected: BTreeSet::new(),
             export_preview_cursor: 0,
             export_preview_image: None,
+            export_preview_gen: 0,
             export_show_picker: false,
             export_submitting: false,
             export_from_editor: false,
             show_editor_dialog: false,
             editor_base_rgba: None,
+            editor_preview_base: None,
+            editor_source_path: None,
             editor_edits: EditAdjustments::default(),
             editor_preview: None,
             editor_crop_drag: None,
@@ -292,7 +305,9 @@ impl ViewRsApp {
             assoc_notice: None,
             assoc_last_refreshed: None,
             show_trash_confirm: false,
+            delete_target_path: None,
             show_rename_dialog: false,
+            rename_target_path: None,
             rename_focus,
             rename_stem: String::new(),
             rename_ext: String::new(),
@@ -304,6 +319,7 @@ impl ViewRsApp {
             settings_tab: SettingsTab::Appearance,
             load_generation: 0,
             scan_generation: 0,
+            scan_in_flight: false,
             full_res_loading_gen: None,
             last_nav_dir: 1,
             last_nav_step_at: None,
@@ -341,7 +357,11 @@ impl ViewRsApp {
     pub fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.viewport_size = current_viewport_size(window);
         self.scan_generation = self.scan_generation.wrapping_add(1);
+        self.thumb_poll_generation = self.thumb_poll_generation.wrapping_add(1);
+        self.export_preview_gen = self.export_preview_gen.wrapping_add(1);
+        self.print_preview_gen = self.print_preview_gen.wrapping_add(1);
         let scan_gen = self.scan_generation;
+        self.scan_in_flight = true;
         let target_path = path.to_path_buf();
 
         if target_path.is_file() {
@@ -368,9 +388,14 @@ impl ViewRsApp {
                     if app.scan_generation != scan_gen {
                         return;
                     }
+                    app.scan_in_flight = false;
                     match result {
                         Ok((files, index)) if !files.is_empty() => {
+                            let export_paths = app.capture_selected_paths(&app.export_selected);
+                            let print_paths = app.capture_selected_paths(&app.print_selected);
                             app.files = files;
+                            app.export_selected = app.remap_selected_paths(&export_paths);
+                            app.print_selected = app.remap_selected_paths(&print_paths);
                             app.current_index = index;
                             app.filmstrip_anim_pos = index as f32;
                             app.filmstrip_anim_vel = 0.0;
@@ -407,9 +432,14 @@ impl ViewRsApp {
                 if app.scan_generation != scan_gen {
                     return;
                 }
+                app.scan_in_flight = false;
                 match result {
                     Ok((files, index)) => {
+                        let export_paths = app.capture_selected_paths(&app.export_selected);
+                        let print_paths = app.capture_selected_paths(&app.print_selected);
                         app.files = files;
+                        app.export_selected = app.remap_selected_paths(&export_paths);
+                        app.print_selected = app.remap_selected_paths(&print_paths);
                         app.current_index = index;
                         app.filmstrip_anim_pos = index as f32;
                         app.filmstrip_anim_vel = 0.0;
@@ -430,6 +460,57 @@ impl ViewRsApp {
                             Locale::JaJp => format!("フォルダのスキャンに失敗：{err}"),
                         };
                         app.show_toast(msg, true, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 重命名/删除使在途目录扫描失效后，按指定路径在后台重新扫描并刷新列表。
+    fn rescan_directory_async(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        target_path: PathBuf,
+    ) {
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        self.thumb_poll_generation = self.thumb_poll_generation.wrapping_add(1);
+        self.scan_in_flight = true;
+        let scan_gen = self.scan_generation;
+        let sort_field = self.settings.sort_field;
+        let sort_ascending = self.settings.sort_ascending;
+        let scan_task = cx.background_executor().spawn(async move {
+            scanner::scan_directory_sorted(&target_path, sort_field, sort_ascending)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = scan_task.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.scan_generation != scan_gen {
+                    return;
+                }
+                app.scan_in_flight = false;
+                match result {
+                    Ok((files, index)) => {
+                        let export_paths = app.capture_selected_paths(&app.export_selected);
+                        let print_paths = app.capture_selected_paths(&app.print_selected);
+                        app.files = files;
+                        app.export_selected = app.remap_selected_paths(&export_paths);
+                        app.print_selected = app.remap_selected_paths(&print_paths);
+                        app.current_index = index;
+                        app.filmstrip_anim_pos = index as f32;
+                        app.filmstrip_anim_vel = 0.0;
+                        app.filmstrip_anim_last_tick = None;
+                        app.rotation_turns = 0;
+                        app.load_current_image(true, None, cx);
+                        if app.show_filmstrip && app.files.len() >= 2 {
+                            app.thumb_loader.schedule(&app.files, app.current_index);
+                            app.start_thumb_watcher(window, cx);
+                        }
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        log::warn!("后台重新扫描目录失败：{err}");
                     }
                 }
             });
@@ -497,6 +578,20 @@ impl ViewRsApp {
         .detach();
     }
 
+    fn capture_selected_paths(&self, selected: &BTreeSet<usize>) -> Vec<PathBuf> {
+        selected
+            .iter()
+            .filter_map(|&idx| self.files.get(idx).cloned())
+            .collect()
+    }
+
+    fn remap_selected_paths(&self, paths: &[PathBuf]) -> BTreeSet<usize> {
+        paths
+            .iter()
+            .filter_map(|path| self.files.iter().position(|p| p == path))
+            .collect()
+    }
+
     fn start_thumb_watcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.files.len() <= 1 || self.thumbs.loaded_count_for(&self.files) >= self.files.len() {
             return;
@@ -509,15 +604,19 @@ impl ViewRsApp {
                     .timer(Duration::from_millis(120))
                     .await;
                 let keep_going = this.update(cx, |app, cx| {
-                    if app.thumb_poll_generation != generation {
+                    if app.thumb_poll_generation != generation || !app.show_filmstrip {
                         return false;
                     }
+                    // 先读取空闲状态再读取修订号：工作线程先写入缩略图/修订号、后标记批次完成，
+                    // 因此看到空闲后读取到的修订号一定包含最后一批缩略图，确保最终重绘不会丢失。
+                    let idle = app.thumb_loader.is_idle();
                     let rev = app.thumbs.revision();
                     if rev != app.last_thumb_revision {
                         app.last_thumb_revision = rev;
                         cx.notify();
                     }
-                    app.thumbs.loaded_count_for(&app.files) < app.files.len()
+                    let done = app.thumbs.loaded_count_for(&app.files);
+                    done < app.files.len() && !idle
                 });
                 if !matches!(keep_going, Ok(true)) {
                     break;
@@ -646,6 +745,7 @@ impl ViewRsApp {
                 self.viewport_size.1,
             );
         }
+        self.displayed_path = Some(path.clone());
         if self.show_filmstrip && !self.thumbs.contains(&path) {
             let thumb = decoder::thumbnail_from_render_image(
                 &decoded.render_image,
@@ -679,6 +779,7 @@ impl ViewRsApp {
 
     fn apply_load_error(&mut self, err: &decoder::DecodeError, cx: &mut Context<Self>) {
         let old = self.current_image.take();
+        self.displayed_path = None;
         self.loading_preview = None;
         self.zoom_anim = None;
         self.drop_current_texture_if_replaced(old, None, cx);
@@ -712,6 +813,7 @@ impl ViewRsApp {
 
         let Some(path) = self.files.get(self.current_index).cloned() else {
             let old = self.current_image.take();
+            self.displayed_path = None;
             self.loading_preview = None;
             self.drop_current_texture_if_replaced(old, None, cx);
             self.metadata = None;
@@ -1080,6 +1182,9 @@ impl ViewRsApp {
                         if !app.slideshow_active || app.slideshow_generation != generation {
                             return false;
                         }
+                        if app.has_modal_dialog() {
+                            return true;
+                        }
                         if app.files.len() > 1 {
                             if !app.settings.loop_navigation
                                 && app.current_index + 1 >= app.files.len()
@@ -1167,6 +1272,7 @@ impl ViewRsApp {
         }
         let restart_anim = rotated.is_animated() && self.anim_playing;
         let old = self.current_image.replace(rotated);
+        self.displayed_path = Some(path);
         self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
         self.flush_evicted_textures(cx);
         if restart_anim {
@@ -1196,11 +1302,13 @@ impl ViewRsApp {
     }
 
     fn load_current_full_image(&self) -> Option<Arc<DecodedImage>> {
-        let image = self.current_image.as_ref()?;
-        if !image.is_proxy {
+        let path = self.files.get(self.current_index)?;
+        if self.displayed_path.as_deref() == Some(path.as_path())
+            && let Some(image) = self.current_image.as_ref()
+            && !image.is_proxy
+        {
             return Some(Arc::clone(image));
         }
-        let path = self.files.get(self.current_index)?;
         let mut full = decoder::decode_file_full(path).ok()?;
         let turns = self.rotation_turns % 4;
         for _ in 0..turns {

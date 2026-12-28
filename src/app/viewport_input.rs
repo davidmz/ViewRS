@@ -39,11 +39,15 @@ impl ViewRsApp {
         let Some(path) = self.files.get(self.current_index).cloned() else {
             return;
         };
+        if self.displayed_path.as_deref() != Some(path.as_path()) {
+            return;
+        }
         let turns = self.rotation_turns;
         self.full_res_loading_gen = Some(generation);
 
+        let path_for_task = path.clone();
         let task = cx.background_executor().spawn(async move {
-            let mut full = decoder::decode_file_for_display_full(&path)?;
+            let mut full = decoder::decode_file_for_display_full(&path_for_task)?;
             for _ in 0..(turns % 4) {
                 full = full.rotated(Rotation::Cw90);
             }
@@ -53,7 +57,10 @@ impl ViewRsApp {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
-                if app.load_generation != generation || app.rotation_turns != turns {
+                if app.load_generation != generation
+                    || app.rotation_turns != turns
+                    || app.displayed_path.as_deref() != Some(path.as_path())
+                {
                     if let Ok(stale) = result {
                         Self::drop_decoded_textures(&stale, cx);
                     }
