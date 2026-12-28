@@ -15,7 +15,9 @@ use fast_image_resize::{FilterType as FirFilter, PixelType, ResizeAlg, ResizeOpt
 use gpui::{RenderImage, swap_rgba_pa_to_bgra};
 use image::codecs::gif::GifDecoder;
 use image::codecs::webp::WebPDecoder;
-use image::{AnimationDecoder, DynamicImage, Frame, ImageFormat, RgbImage, RgbaImage};
+use image::{
+    AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, RgbImage, RgbaImage,
+};
 use smallvec::smallvec;
 use thiserror::Error;
 
@@ -703,9 +705,23 @@ fn finalize_scaled_rgb(
     }
 }
 
+/// 校验动图帧/逻辑屏幕尺寸并计算单帧 RGBA8 字节数；超限或溢出时返回 `None`。
+fn animation_frame_bytes(width: u32, height: u32) -> Option<usize> {
+    if width == 0 || height == 0 || width > MAX_GPU_TEXTURE_EDGE || height > MAX_GPU_TEXTURE_EDGE {
+        return None;
+    }
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)
+}
+
 fn try_decode_gif_animation(raw_bytes: &[u8]) -> Option<DecodedImage> {
     let decoder = GifDecoder::new(Cursor::new(raw_bytes)).ok()?;
-    let frames = collect_animation_frames(decoder.into_frames());
+    let (screen_w, screen_h) = decoder.dimensions();
+    if animation_frame_bytes(screen_w, screen_h)? > MAX_ANIM_BYTES {
+        return None;
+    }
+    let frames = collect_animation_frames(decoder.into_frames())?;
     if frames.len() < 2 {
         return None;
     }
@@ -717,14 +733,18 @@ fn try_decode_webp_animation(raw_bytes: &[u8]) -> Option<DecodedImage> {
     if !decoder.has_animation() {
         return None;
     }
-    let frames = collect_animation_frames(decoder.into_frames());
+    let (screen_w, screen_h) = decoder.dimensions();
+    if animation_frame_bytes(screen_w, screen_h)? > MAX_ANIM_BYTES {
+        return None;
+    }
+    let frames = collect_animation_frames(decoder.into_frames())?;
     if frames.len() < 2 {
         return None;
     }
     DecodedImage::from_animation(frames, "WEBP".to_owned())
 }
 
-fn collect_animation_frames(frames_iter: image::Frames<'_>) -> Vec<AnimationFrame> {
+fn collect_animation_frames(frames_iter: image::Frames<'_>) -> Option<Vec<AnimationFrame>> {
     let mut frames = Vec::new();
     let mut total_bytes: usize = 0;
 
@@ -735,6 +755,23 @@ fn collect_animation_frames(frames_iter: image::Frames<'_>) -> Vec<AnimationFram
         let Ok(frame) = frame_result else {
             break;
         };
+        // 在消耗/渲染帧之前先校验尺寸与累计字节预算（含第 0 帧）。
+        let (width, height) = {
+            let buf = frame.buffer();
+            (buf.width(), buf.height())
+        };
+        let Some(frame_bytes) = animation_frame_bytes(width, height) else {
+            if frames.is_empty() {
+                return None;
+            }
+            break;
+        };
+        if total_bytes.saturating_add(frame_bytes) > MAX_ANIM_BYTES {
+            if frames.is_empty() {
+                return None;
+            }
+            break;
+        }
         let (numer, denom) = frame.delay().numer_denom_ms();
         let delay_ms = if denom == 0 {
             100
@@ -743,14 +780,6 @@ fn collect_animation_frames(frames_iter: image::Frames<'_>) -> Vec<AnimationFram
         };
         let delay = normalize_frame_delay(delay_ms);
         let rgba = frame.into_buffer();
-        let width = rgba.width();
-        let height = rgba.height();
-        let frame_bytes = (width as usize)
-            .saturating_mul(height as usize)
-            .saturating_mul(4);
-        if !frames.is_empty() && total_bytes.saturating_add(frame_bytes) > MAX_ANIM_BYTES {
-            break;
-        }
         total_bytes = total_bytes.saturating_add(frame_bytes);
         let render_image = build_render_image_owned(rgba);
         frames.push(AnimationFrame {
@@ -761,7 +790,7 @@ fn collect_animation_frames(frames_iter: image::Frames<'_>) -> Vec<AnimationFram
         });
     }
 
-    frames
+    Some(frames)
 }
 
 /// 归一化动图帧延迟（遵循浏览器惯例：`<= 10ms` 视为 100ms，上限 10s）。
@@ -786,6 +815,31 @@ fn svg_system_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
     }))
 }
 
+/// 计算 SVG 光栅化目标尺寸与缩放系数：最长边不超过 `MAX_GPU_TEXTURE_EDGE` 并保持宽高比。
+#[cfg(feature = "svg")]
+fn svg_raster_plan(raw_width: f32, raw_height: f32) -> (u32, u32, f32) {
+    let raw_w = if raw_width.is_finite() {
+        raw_width.max(1.0)
+    } else {
+        1.0
+    };
+    let raw_h = if raw_height.is_finite() {
+        raw_height.max(1.0)
+    } else {
+        1.0
+    };
+    let max_edge = MAX_GPU_TEXTURE_EDGE as f32;
+    let longest = raw_w.max(raw_h);
+    let scale = if longest > max_edge {
+        max_edge / longest
+    } else {
+        1.0
+    };
+    let width = (raw_w * scale).round().clamp(1.0, max_edge) as u32;
+    let height = (raw_h * scale).round().clamp(1.0, max_edge) as u32;
+    (width, height, scale)
+}
+
 #[cfg(feature = "svg")]
 fn decode_svg(path: &Path) -> Result<DecodedImage, DecodeError> {
     use resvg::tiny_skia::Pixmap;
@@ -801,15 +855,18 @@ fn decode_svg(path: &Path) -> Result<DecodedImage, DecodeError> {
         message: err.to_string(),
     })?;
 
-    let size = tree.size().to_int_size();
-    let width = size.width().max(1);
-    let height = size.height().max(1);
+    let size = tree.size();
+    let (width, height, scale) = svg_raster_plan(size.width(), size.height());
     let mut pixmap = Pixmap::new(width, height).ok_or_else(|| DecodeError::OptionalDecoder {
         format: "SVG",
         message: "无法分配 SVG 光栅化画布".to_owned(),
     })?;
 
-    resvg::render(&tree, Transform::default(), &mut pixmap.as_mut());
+    resvg::render(
+        &tree,
+        Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
     let rgba = RgbaImage::from_raw(width, height, pixmap.take()).ok_or_else(|| {
         DecodeError::OptionalDecoder {
             format: "SVG",
@@ -849,7 +906,27 @@ fn decode_jxl(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, 
     let channels = fb.channels();
     let buf = fb.buf();
 
-    let mut rgba_bytes = Vec::with_capacity((width as usize) * (height as usize) * 4);
+    // 与 `high_res_decode_limits` 的 2 GiB 分配上限保持一致，避免巨图 `Vec::with_capacity` 触发 OOM abort。
+    const MAX_JXL_RGBA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    let rgba_bytes_len = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| DecodeError::OptionalDecoder {
+            format: "JXL",
+            message: "JXL 图像尺寸溢出".to_owned(),
+        })?;
+    if rgba_bytes_len > MAX_JXL_RGBA_BYTES {
+        return Err(DecodeError::OptionalDecoder {
+            format: "JXL",
+            message: format!("JXL 图像过大（{width}×{height}，需 {rgba_bytes_len} 字节）"),
+        });
+    }
+    let rgba_bytes_len =
+        usize::try_from(rgba_bytes_len).map_err(|_| DecodeError::OptionalDecoder {
+            format: "JXL",
+            message: "JXL 图像尺寸超出平台寻址范围".to_owned(),
+        })?;
+    let mut rgba_bytes = Vec::with_capacity(rgba_bytes_len);
     for chunk in buf.chunks_exact(channels) {
         let r = clamp_to_u8(chunk[0]);
         let g = clamp_to_u8(if channels >= 3 { chunk[1] } else { chunk[0] });
@@ -990,8 +1067,14 @@ pub fn decode_thumbnail_file(path: &Path, max_edge: u32) -> Result<Arc<RenderIma
         .unwrap_or_default();
     if ext == "gif" || ext == "webp" {
         let raw_bytes = fs::read(path)?;
-        let guessed = image::guess_format(&raw_bytes).ok();
-        let decoded = decode_dynamic_from_bytes(&raw_bytes, guessed, &ext)?;
+        let raw_slice = raw_bytes.as_slice();
+        let mut reader = match image::guess_format(raw_slice).ok() {
+            Some(fmt) => image::ImageReader::with_format(Cursor::new(raw_slice), fmt),
+            None => image::ImageReader::new(Cursor::new(raw_slice)).with_guessed_format()?,
+        };
+        // 缩略图只取首帧静态画面，并施加与常规解码一致的内存/尺寸上限，避免动图整帧无界解码。
+        reader.limits(high_res_decode_limits());
+        let decoded = reader.decode()?;
         let rgba = decoded.into_rgba8();
         return Ok(build_thumbnail_render_image(&rgba, max_edge));
     }
@@ -1160,6 +1243,18 @@ mod tests {
     }
 
     #[test]
+    fn animation_frame_limits_reject_oversized_frames() {
+        assert!(animation_frame_bytes(0, 10).is_none());
+        assert!(animation_frame_bytes(MAX_GPU_TEXTURE_EDGE + 1, 1).is_none());
+        assert!(animation_frame_bytes(1, MAX_GPU_TEXTURE_EDGE + 1).is_none());
+        let full_edge =
+            animation_frame_bytes(MAX_GPU_TEXTURE_EDGE, MAX_GPU_TEXTURE_EDGE).expect("bounded");
+        assert!(full_edge > MAX_ANIM_BYTES);
+        let small = animation_frame_bytes(8, 8).expect("tiny frame");
+        assert_eq!(small, 8 * 8 * 4);
+    }
+
+    #[test]
     fn normalizes_animation_delays_per_browser_convention() {
         assert_eq!(normalize_frame_delay(0), Duration::from_millis(100));
         assert_eq!(normalize_frame_delay(10), Duration::from_millis(100));
@@ -1196,6 +1291,29 @@ mod tests {
         let rot = decoded.rotated(Rotation::Cw90);
         assert!(rot.is_animated());
         assert_eq!(rot.frame_count(), 2);
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn huge_svg_dimensions_are_clamped_before_rasterizing() {
+        let (w, h, scale) = svg_raster_plan(50_000.0, 50_000.0);
+        assert_eq!((w, h), (MAX_GPU_TEXTURE_EDGE, MAX_GPU_TEXTURE_EDGE));
+        assert!((scale - MAX_GPU_TEXTURE_EDGE as f32 / 50_000.0).abs() < 1e-6);
+
+        let dir = std::env::temp_dir().join(format!("viewrs-svg-huge-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        // 极端宽扁比例：仍将最长边夹到 MAX_GPU_TEXTURE_EDGE，但实际只光栅化约 16384×16，
+        // 避免测试中分配 1 GiB 缓冲区导致耗时十几秒。
+        let svg_path = dir.join("huge.svg");
+        fs::write(
+            &svg_path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="50000" height="50"></svg>"##,
+        )
+        .expect("write huge svg");
+        let img = decode_file(&svg_path).expect("decode huge svg without OOM");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!((img.width, img.height), (MAX_GPU_TEXTURE_EDGE, 16));
+        assert!(img.width <= MAX_GPU_TEXTURE_EDGE && img.height <= MAX_GPU_TEXTURE_EDGE);
     }
 
     #[cfg(feature = "svg")]

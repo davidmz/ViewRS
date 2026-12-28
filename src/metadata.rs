@@ -4,7 +4,7 @@
 //! 以及 XMP `<dc:description>` 中的常见 AI 绘图元数据。
 
 use std::fs::{self, File};
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::Command;
 
@@ -13,6 +13,12 @@ use flate2::read::ZlibDecoder;
 
 /// 解压 PNG `zTXt` / 压缩 `iTXt` 的单块最大字节上限（8 MiB，防压缩炸弹）。
 const MAX_DECOMPRESSED_TEXT_BYTES: u64 = 8 * 1024 * 1024;
+/// 非 PNG 文件 XMP 扫描时首部读取字节数（256 KiB）。
+const XMP_HEAD_BYTES: usize = 256 * 1024;
+/// 非 PNG 文件 XMP 扫描时尾部读取字节数（256 KiB）。
+const XMP_TAIL_BYTES: usize = 256 * 1024;
+/// PNG 元数据扫描最大读取字节数（16 MiB），避免打开超大 PNG 时整文件读入内存。
+const MAX_PNG_METADATA_BYTES: usize = 16 * 1024 * 1024;
 
 /// EXIF GPS 地理坐标与可选海拔信息。
 #[derive(Clone, Debug, PartialEq)]
@@ -146,19 +152,25 @@ impl ImageMetadata {
             self.ai = extract_exif_ai_metadata(&exif, self.software.as_deref());
         }
 
-        if let Ok(bytes) = fs::read(path) {
-            let is_png = self.format_label.eq_ignore_ascii_case("PNG")
-                || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-                || path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("png"));
-            if self.ai.is_none() && is_png {
-                self.ai = parse_png_ai_metadata(&bytes);
+        let Some((head, tail)) = read_head_tail(path) else {
+            return;
+        };
+        let is_png = self.format_label.eq_ignore_ascii_case("PNG")
+            || head.starts_with(b"\x89PNG\r\n\x1a\n")
+            || path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+        if self.ai.is_none() && is_png {
+            if tail.is_none() {
+                // 文件 ≤ 512 KiB，已完整读入 `head`。
+                self.ai = parse_png_ai_metadata(&head);
+            } else if let Some(png_bytes) = read_file_prefix(path, MAX_PNG_METADATA_BYTES) {
+                self.ai = parse_png_ai_metadata(&png_bytes);
             }
-            if self.ai.is_none() {
-                self.ai = parse_xmp_ai_metadata(&bytes);
-            }
+        }
+        if self.ai.is_none() {
+            self.ai = parse_xmp_slice(&head).or_else(|| tail.as_deref().and_then(parse_xmp_slice));
         }
     }
 
@@ -462,18 +474,32 @@ fn decode_utf16_auto(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// 从原始字节流中的 XMP `<dc:description>` 提取潜在 AI 提示词（覆盖 WebP / JPEG / PNG）。
-fn parse_xmp_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
-    const MAX_SCAN: usize = 512 * 1024;
-    let slice = if bytes.len() > MAX_SCAN {
-        // XMP 通常位于文件头部或尾部，首尾各检查 256 KiB
-        let head = &bytes[..MAX_SCAN / 2];
-        let tail = &bytes[bytes.len() - MAX_SCAN / 2..];
-        return parse_xmp_slice(head).or_else(|| parse_xmp_slice(tail));
-    } else {
-        bytes
-    };
-    parse_xmp_slice(slice)
+/// 读取文件首部与尾部各至多 256 KiB（文件 ≤ 512 KiB 时完整读入首部，尾部为 `None`）。
+/// 这样扫描 XMP 时无需将数 GB 的非 PNG 文件整体读入内存。
+fn read_head_tail(path: &Path) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let max_whole = (XMP_HEAD_BYTES + XMP_TAIL_BYTES) as u64;
+    if len <= max_whole {
+        let mut bytes = Vec::with_capacity(len as usize);
+        file.read_to_end(&mut bytes).ok()?;
+        return Some((bytes, None));
+    }
+    let mut head = vec![0u8; XMP_HEAD_BYTES];
+    file.read_exact(&mut head).ok()?;
+    file.seek(SeekFrom::End(-(XMP_TAIL_BYTES as i64))).ok()?;
+    let mut tail = vec![0u8; XMP_TAIL_BYTES];
+    file.read_exact(&mut tail).ok()?;
+    Some((head, Some(tail)))
+}
+
+/// 读取文件开头至多 `max_bytes` 字节。
+fn read_file_prefix(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    let mut limited = file.take(max_bytes as u64);
+    let mut out = Vec::new();
+    limited.read_to_end(&mut out).ok()?;
+    Some(out)
 }
 
 fn parse_xmp_slice(bytes: &[u8]) -> Option<AiMetadata> {
@@ -983,6 +1009,74 @@ mod tests {
         let itxt_png = make_png_with_text(b"iTXt", &itxt_payload);
         let ai2 = parse_png_ai_metadata(&itxt_png).expect("parse compressed iTXt");
         assert_eq!(ai2.prompt.as_deref(), Some("cyberpunk street"));
+    }
+
+    #[test]
+    fn head_and_tail_xmp_extraction_skips_large_middle() {
+        let dir = std::env::temp_dir().join(format!("viewrs-meta-large-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        let xmp = |prompt: &str| {
+            format!(
+                r#"<x:xmpmeta><rdf:Description><dc:description><rdf:Alt><rdf:li xml:lang="x-default">{prompt} --ar 16:9 --v 6.1</rdf:li></rdf:Alt></dc:description></rdf:Description></x:xmpmeta>"#
+            )
+        };
+        let middle = vec![0u8; 4 * 1024 * 1024];
+
+        // 头部含 XMP，中部 4 MiB 无关数据。
+        let head_path = dir.join("head.tiff");
+        {
+            use std::io::Write as _;
+            let mut file = File::create(&head_path).expect("create head file");
+            file.write_all(xmp("head prompt").as_bytes())
+                .expect("write head");
+            file.write_all(&middle).expect("write middle");
+            file.flush().expect("flush head file");
+        }
+        let (head, tail) = read_head_tail(&head_path).expect("read head/tail");
+        assert_eq!(head.len(), XMP_HEAD_BYTES);
+        assert_eq!(tail.expect("large file has tail").len(), XMP_TAIL_BYTES);
+
+        let mut head_meta = ImageMetadata {
+            format_label: "TIFF".to_owned(),
+            ..ImageMetadata::default()
+        };
+        head_meta.load_details(&head_path);
+        let head_ai = head_meta.ai.expect("XMP in file head");
+        assert_eq!(head_ai.source, "Midjourney");
+        assert!(
+            head_ai
+                .prompt
+                .as_deref()
+                .is_some_and(|p| p.contains("head prompt"))
+        );
+
+        // 尾部含 XMP，中部同样为 4 MiB 无关数据。
+        let tail_path = dir.join("tail.tiff");
+        {
+            use std::io::Write as _;
+            let mut file = File::create(&tail_path).expect("create tail file");
+            file.write_all(&middle).expect("write middle");
+            file.write_all(xmp("tail prompt").as_bytes())
+                .expect("write tail");
+            file.flush().expect("flush tail file");
+        }
+        let mut tail_meta = ImageMetadata {
+            format_label: "TIFF".to_owned(),
+            ..ImageMetadata::default()
+        };
+        tail_meta.load_details(&tail_path);
+        let tail_ai = tail_meta.ai.expect("XMP in file tail");
+        assert_eq!(tail_ai.source, "Midjourney");
+        assert!(
+            tail_ai
+                .prompt
+                .as_deref()
+                .is_some_and(|p| p.contains("tail prompt"))
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
