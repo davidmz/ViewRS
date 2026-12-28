@@ -50,26 +50,16 @@ impl PaperSize {
         }
     }
 
-    /// 返回对应的 .NET `PaperKind` 名称或 CUPS media 名称。
-    #[cfg(target_os = "windows")]
+    /// 返回对应的 .NET `PaperKind` 名称（与用户可见标签一致）。
     #[must_use]
     pub const fn dotnet_paper_name(self) -> &'static str {
-        match self {
-            Self::A4 => "A4",
-            Self::A3 => "A3",
-            Self::Letter => "Letter",
-        }
+        self.label()
     }
 
-    /// 返回对应的 CUPS media 名称。
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    /// 返回对应的 CUPS media 名称（与用户可见标签一致）。
     #[must_use]
     pub const fn cups_media(self) -> &'static str {
-        match self {
-            Self::A4 => "A4",
-            Self::A3 => "A3",
-            Self::Letter => "Letter",
-        }
+        self.label()
     }
 }
 
@@ -317,16 +307,35 @@ pub fn render_print_page_image(src: &RgbaImage, settings: &PrintSettings) -> Rgb
             imageops::overlay(&mut page, &resized, i64::from(dst_x), i64::from(dst_y));
         }
         PrintFit::Cover => {
-            let scale = (cw / iw).max(ch / ih);
-            let scaled_w = (iw * scale).round().max(cw) as u32;
-            let scaled_h = (ih * scale).round().max(ch) as u32;
-            let resized = imageops::resize(src, scaled_w, scaled_h, imageops::FilterType::Lanczos3);
-            let crop_x = (scaled_w.saturating_sub(content_w)) / 2;
-            let crop_y = (scaled_h.saturating_sub(content_h)) / 2;
-            let cropped = imageops::crop_imm(&resized, crop_x, crop_y, content_w, content_h);
+            // 先按目标宽高比居中裁切源图，再直接缩放裁切区域到内容区大小，
+            // 避免先放大整张全景图产生数百 MiB 的中间缓冲。
+            let src_w = src.width().max(1);
+            let src_h = src.height().max(1);
+            let src_aspect = f64::from(src_w) / f64::from(src_h);
+            let target_aspect = cw as f64 / ch as f64;
+            let (crop_w, crop_h) = if src_aspect > target_aspect {
+                let w = (f64::from(src_h) * target_aspect)
+                    .round()
+                    .clamp(1.0, f64::from(src_w)) as u32;
+                (w, src_h)
+            } else {
+                let h = (f64::from(src_w) / target_aspect)
+                    .round()
+                    .clamp(1.0, f64::from(src_h)) as u32;
+                (src_w, h)
+            };
+            let crop_x = (src_w - crop_w) / 2;
+            let crop_y = (src_h - crop_h) / 2;
+            let cropped = imageops::crop_imm(src, crop_x, crop_y, crop_w, crop_h).to_image();
+            let resized = imageops::resize(
+                &cropped,
+                content_w,
+                content_h,
+                imageops::FilterType::Lanczos3,
+            );
             imageops::overlay(
                 &mut page,
-                &cropped.to_image(),
+                &resized,
                 i64::from(margin_x),
                 i64::from(margin_y),
             );
@@ -457,19 +466,97 @@ pub fn first_line_error(raw: &str) -> String {
     }
 }
 
+/// 内部打印结果：区分「已提交打印队列」与「在预览中打开」，用于决定是否保留临时文件。
+enum PrintOutcome {
+    /// 已成功提交打印作业（临时文件可安全删除）。
+    Submitted(String),
+    /// 已在「预览」中打开排版结果（临时文件需保留供用户查看）。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    OpenedInPreview(String),
+}
+
+impl PrintOutcome {
+    fn into_message(self) -> String {
+        match self {
+            Self::Submitted(message) | Self::OpenedInPreview(message) => message,
+        }
+    }
+}
+
+/// 根据打印结果清理临时 PNG：仅在失败或已提交打印队列时删除，预览打开时保留。
+fn cleanup_temp_print_files(
+    result: &Result<PrintOutcome, PrintError>,
+    prepared: &[(PathBuf, bool)],
+) {
+    if matches!(result, Ok(PrintOutcome::OpenedInPreview(_))) {
+        return;
+    }
+    for (path, _) in prepared {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// 构造成功提交打印作业后的提示文案。
+#[cfg_attr(
+    not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
+fn submitted_message(page_count: usize, settings: &PrintSettings) -> String {
+    let target = settings.printer.as_deref().unwrap_or("默认打印机");
+    if page_count == 1 {
+        format!("已发送打印任务至「{target}」")
+    } else {
+        format!("已发送 {page_count} 页批量打印任务至「{target}」")
+    }
+}
+
 /// 构造 `lp` 打印命令（使用 `--` 终止选项解析，防止 `-` 开头文件名被误认作参数）。
 #[allow(dead_code)]
-pub fn build_lp_command(path: &Path) -> Command {
+pub fn build_lp_command(pages: &[(PathBuf, bool)], settings: &PrintSettings) -> Command {
     let mut cmd = Command::new("lp");
-    cmd.arg("--").arg(path);
+    if let Some(printer) = settings
+        .printer
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+    {
+        cmd.arg("-d").arg(printer);
+    }
+    cmd.arg("-n").arg(settings.copies.clamp(1, 99).to_string());
+    cmd.arg("-o")
+        .arg(format!("media={}", settings.paper.cups_media()));
+    if settings.orientation == PrintOrientation::Landscape {
+        cmd.arg("-o").arg("orientation-requested=4");
+    }
+    cmd.arg("-o").arg("fit-to-page");
+    cmd.arg("--");
+    for (path, _) in pages {
+        cmd.arg(path);
+    }
     cmd
 }
 
-/// 构造 `lpr` 打印命令（使用 `--` 终止选项解析）。
+/// 构造 `lpr` 打印命令（同样传递打印机、份数、纸张与方向，使用 `--` 终止选项解析）。
 #[allow(dead_code)]
-pub fn build_lpr_command(path: &Path) -> Command {
+pub fn build_lpr_command(pages: &[(PathBuf, bool)], settings: &PrintSettings) -> Command {
     let mut cmd = Command::new("lpr");
-    cmd.arg("--").arg(path);
+    if let Some(printer) = settings
+        .printer
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+    {
+        cmd.arg("-P").arg(printer);
+    }
+    cmd.arg("-#").arg(settings.copies.clamp(1, 99).to_string());
+    cmd.arg("-o")
+        .arg(format!("media={}", settings.paper.cups_media()));
+    if settings.orientation == PrintOrientation::Landscape {
+        cmd.arg("-o").arg("landscape");
+    }
+    cmd.arg("-o").arg("fit-to-page");
+    cmd.arg("--");
+    for (path, _) in pages {
+        cmd.arg(path);
+    }
     cmd
 }
 
@@ -523,11 +610,16 @@ if (-not $doc.PrinterSettings.IsValid) {
 if ($copies -gt 1) {
     $doc.PrinterSettings.Copies = [int16]$copies
 }
+$paperFound = $false
 foreach ($ps in $doc.PrinterSettings.PaperSizes) {
     if ($ps.Kind.ToString() -eq $paperName) {
         $doc.DefaultPageSettings.PaperSize = $ps
+        $paperFound = $true
         break
     }
+}
+if (-not $paperFound) {
+    throw "所选打印机不支持纸张规格：$paperName"
 }
 $doc.DefaultPageSettings.Landscape = $pages[0].Landscape
 $doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
@@ -600,24 +692,15 @@ pub fn print_images_with_settings(
     }
 
     let result = dispatch_prepared_pages(&prepared, settings);
-    #[cfg(not(target_os = "macos"))]
-    for (p, _) in &prepared {
-        let _ = std::fs::remove_file(p);
-    }
-    #[cfg(target_os = "macos")]
-    if result.as_ref().is_ok_and(|msg| !msg.contains("预览")) {
-        for (p, _) in &prepared {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-    result
+    cleanup_temp_print_files(&result, &prepared);
+    result.map(PrintOutcome::into_message)
 }
 
 #[cfg(target_os = "windows")]
 fn dispatch_prepared_pages(
     pages: &[(PathBuf, bool)],
     settings: &PrintSettings,
-) -> Result<String, PrintError> {
+) -> Result<PrintOutcome, PrintError> {
     let manifest_path = std::env::temp_dir().join(format!(
         "viewrs-print-manifest-{}-{}.txt",
         std::process::id(),
@@ -638,12 +721,10 @@ fn dispatch_prepared_pages(
 
     let output = output?;
     if output.status.success() {
-        let target = settings.printer.as_deref().unwrap_or("默认打印机");
-        Ok(if pages.len() == 1 {
-            format!("已发送打印任务至「{target}」")
-        } else {
-            format!("已发送 {} 页批量打印任务至「{target}」", pages.len())
-        })
+        Ok(PrintOutcome::Submitted(submitted_message(
+            pages.len(),
+            settings,
+        )))
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = if stderr.trim().is_empty() {
@@ -659,34 +740,12 @@ fn dispatch_prepared_pages(
 fn dispatch_prepared_pages(
     pages: &[(PathBuf, bool)],
     settings: &PrintSettings,
-) -> Result<String, PrintError> {
-    let mut cmd = Command::new("lp");
-    if let Some(ref printer) = settings.printer
-        && !printer.trim().is_empty()
-    {
-        cmd.arg("-d").arg(printer);
-    }
-    cmd.arg("-n").arg(settings.copies.clamp(1, 99).to_string());
-    cmd.arg("-o")
-        .arg(format!("media={}", settings.paper.cups_media()));
-    if settings.orientation == PrintOrientation::Landscape {
-        cmd.arg("-o").arg("orientation-requested=4");
-    }
-    cmd.arg("-o").arg("fit-to-page");
-    cmd.arg("--");
-    for (p, _) in pages {
-        cmd.arg(p);
-    }
-
-    match cmd.output() {
-        Ok(output) if output.status.success() => {
-            let target = settings.printer.as_deref().unwrap_or("默认打印机");
-            Ok(if pages.len() == 1 {
-                format!("已发送打印任务至「{target}」")
-            } else {
-                format!("已发送 {} 页批量打印任务至「{target}」", pages.len())
-            })
-        }
+) -> Result<PrintOutcome, PrintError> {
+    match build_lp_command(pages, settings).output() {
+        Ok(output) if output.status.success() => Ok(PrintOutcome::Submitted(submitted_message(
+            pages.len(),
+            settings,
+        ))),
         Ok(output) => {
             #[cfg(target_os = "macos")]
             {
@@ -695,54 +754,106 @@ fn dispatch_prepared_pages(
                     "macOS lp 打印失败，回退至预览：{}",
                     first_line_error(&stderr)
                 );
-                let mut open_cmd = Command::new("open");
-                open_cmd.args(["-a", "Preview"]);
-                for (p, _) in pages {
-                    open_cmd.arg(p);
-                }
-                let _ = open_cmd.spawn();
-                Ok("未能直连打印机，已在「预览」中打开排版结果".to_owned())
+                open_in_preview(pages)
             }
             #[cfg(target_os = "linux")]
             {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let detail = if stderr.trim().is_empty() {
-                    format!("lp 退出码 {}", output.status)
-                } else {
-                    first_line_error(&stderr)
-                };
-                let mut lpr_cmd = Command::new("lpr");
-                lpr_cmd.arg("--");
-                for (p, _) in pages {
-                    lpr_cmd.arg(p);
-                }
-                match lpr_cmd.output() {
-                    Ok(lpr_out) if lpr_out.status.success() => {
-                        Ok(format!("已发送 {} 页到系统打印队列（lpr）", pages.len()))
-                    }
-                    _ => Err(PrintError::CommandFailed(detail)),
-                }
+                let lp_detail = lp_failure_detail(&output);
+                log::warn!("Linux lp 打印失败，回退至 lpr：{lp_detail}");
+                fallback_to_lpr(pages, settings, lp_detail, false)
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             #[cfg(target_os = "macos")]
             {
-                let mut open_cmd = Command::new("open");
-                open_cmd.args(["-a", "Preview"]);
-                for (p, _) in pages {
-                    open_cmd.arg(p);
-                }
-                let _ = open_cmd.spawn();
-                Ok("未检测到 lp 服务，已在「预览」中打开排版结果".to_owned())
+                log::warn!("未检测到 macOS lp 服务，回退至预览");
+                open_in_preview(pages)
             }
             #[cfg(target_os = "linux")]
             {
-                Err(PrintError::CommandUnavailable(
-                    "未检测到 lp/lpr 打印服务，请先安装 CUPS".to_owned(),
-                ))
+                fallback_to_lpr(pages, settings, "未找到 lp 命令".to_owned(), true)
             }
         }
         Err(err) => Err(PrintError::CommandFailed(err.to_string())),
+    }
+}
+
+/// 使用 macOS 系统 `open -a Preview` 打开排版结果，并等待其退出状态。
+#[cfg(target_os = "macos")]
+fn open_in_preview(pages: &[(PathBuf, bool)]) -> Result<PrintOutcome, PrintError> {
+    let mut open_cmd = Command::new("open");
+    open_cmd.args(["-a", "Preview"]);
+    for (p, _) in pages {
+        open_cmd.arg(p);
+    }
+    match open_cmd.output() {
+        Ok(output) if output.status.success() => Ok(PrintOutcome::OpenedInPreview(
+            "未能直连打印机，已在「预览」中打开排版结果".to_owned(),
+        )),
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = if stderr.trim().is_empty() {
+                format!("open -a Preview 退出码 {}", output.status)
+            } else {
+                first_line_error(&stderr)
+            };
+            Err(PrintError::CommandFailed(format!(
+                "无法在「预览」中打开排版结果：{detail}"
+            )))
+        }
+        Err(err) => Err(PrintError::CommandFailed(format!(
+            "无法启动「预览」：{err}"
+        ))),
+    }
+}
+
+/// 提取 `lp` 失败时的可读错误详情。
+#[cfg(target_os = "linux")]
+fn lp_failure_detail(output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.trim().is_empty() {
+        format!("lp 退出码 {}", output.status)
+    } else {
+        first_line_error(&stderr)
+    }
+}
+
+/// `lp` 不可用或执行失败时回退到 `lpr`（传递相同的打印机/份数/纸张/方向设置）。
+#[cfg(target_os = "linux")]
+fn fallback_to_lpr(
+    pages: &[(PathBuf, bool)],
+    settings: &PrintSettings,
+    lp_detail: String,
+    lp_missing: bool,
+) -> Result<PrintOutcome, PrintError> {
+    match build_lpr_command(pages, settings).output() {
+        Ok(output) if output.status.success() => Ok(PrintOutcome::Submitted(format!(
+            "已发送 {} 页到系统打印队列（lpr）",
+            pages.len()
+        ))),
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let lpr_detail = if stderr.trim().is_empty() {
+                format!("lpr 退出码 {}", output.status)
+            } else {
+                first_line_error(&stderr)
+            };
+            Err(PrintError::CommandFailed(format!(
+                "lp 失败（{lp_detail}）；lpr 失败（{lpr_detail}）"
+            )))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if lp_missing {
+                Err(PrintError::CommandUnavailable(
+                    "未检测到 lp/lpr 打印服务，请先安装 CUPS".to_owned(),
+                ))
+            } else {
+                Err(PrintError::CommandFailed(format!(
+                    "lp 失败（{lp_detail}）；未找到 lpr 命令"
+                )))
+            }
+        }
+        Err(err) => Err(PrintError::CommandFailed(format!("启动 lpr 失败：{err}"))),
     }
 }
 
@@ -750,7 +861,7 @@ fn dispatch_prepared_pages(
 fn dispatch_prepared_pages(
     _pages: &[(PathBuf, bool)],
     _settings: &PrintSettings,
-) -> Result<String, PrintError> {
+) -> Result<PrintOutcome, PrintError> {
     Err(PrintError::CommandUnavailable(
         "当前操作系统暂不支持原生打印命令".to_owned(),
     ))
@@ -842,15 +953,165 @@ mod tests {
     }
 
     #[test]
-    fn lp_and_lpr_commands_terminate_flags_with_double_dash() {
-        let dash_file = Path::new("-dangerous.png");
-        let lp_cmd = build_lp_command(dash_file);
-        let lp_args: Vec<&OsStr> = lp_cmd.get_args().collect();
-        assert_eq!(lp_args, vec![OsStr::new("--"), dash_file.as_os_str()]);
+    fn lp_and_lpr_commands_carry_settings_and_terminate_flags() {
+        let pages = vec![
+            (PathBuf::from("-dangerous.png"), true),
+            (PathBuf::from("page2.png"), false),
+        ];
+        let settings = PrintSettings {
+            printer: Some("My Printer".to_owned()),
+            orientation: PrintOrientation::Landscape,
+            paper: PaperSize::A3,
+            copies: 3,
+            ..PrintSettings::default()
+        };
 
-        let lpr_cmd = build_lpr_command(dash_file);
+        let lp_cmd = build_lp_command(&pages, &settings);
+        let lp_args: Vec<&OsStr> = lp_cmd.get_args().collect();
+        assert_eq!(
+            lp_args,
+            vec![
+                OsStr::new("-d"),
+                OsStr::new("My Printer"),
+                OsStr::new("-n"),
+                OsStr::new("3"),
+                OsStr::new("-o"),
+                OsStr::new("media=A3"),
+                OsStr::new("-o"),
+                OsStr::new("orientation-requested=4"),
+                OsStr::new("-o"),
+                OsStr::new("fit-to-page"),
+                OsStr::new("--"),
+                pages[0].0.as_os_str(),
+                pages[1].0.as_os_str(),
+            ]
+        );
+
+        let lpr_cmd = build_lpr_command(&pages, &settings);
         let lpr_args: Vec<&OsStr> = lpr_cmd.get_args().collect();
-        assert_eq!(lpr_args, vec![OsStr::new("--"), dash_file.as_os_str()]);
+        assert_eq!(
+            lpr_args,
+            vec![
+                OsStr::new("-P"),
+                OsStr::new("My Printer"),
+                OsStr::new("-#"),
+                OsStr::new("3"),
+                OsStr::new("-o"),
+                OsStr::new("media=A3"),
+                OsStr::new("-o"),
+                OsStr::new("landscape"),
+                OsStr::new("-o"),
+                OsStr::new("fit-to-page"),
+                OsStr::new("--"),
+                pages[0].0.as_os_str(),
+                pages[1].0.as_os_str(),
+            ]
+        );
+
+        // Default settings omit printer flags and use portrait paper.
+        let plain = build_lpr_command(&pages[..1], &PrintSettings::default());
+        let plain_args: Vec<&OsStr> = plain.get_args().collect();
+        assert!(!plain_args.contains(&OsStr::new("-P")));
+        assert!(plain_args.contains(&OsStr::new("media=A4")));
+    }
+
+    #[test]
+    fn cover_panoramic_image_crops_center_and_fills_content_area() {
+        // 极宽全景图：旧实现会先放大到约 44000×1100 的中间缓冲，新实现先裁切再缩放。
+        // 左/中/右三等份使用不同颜色，验证 Cover 只保留居中的中间区域，两侧被裁掉。
+        let left_color = Rgba([220, 40, 40, 255]);
+        let center_color = Rgba([10, 120, 230, 255]);
+        let right_color = Rgba([40, 190, 60, 255]);
+        let (src_w, src_h) = (4000u32, 100u32);
+        let mut src = RgbaImage::new(src_w, src_h);
+        for y in 0..src_h {
+            for x in 0..src_w {
+                let color = if x < src_w / 3 {
+                    left_color
+                } else if x < (src_w / 3) * 2 {
+                    center_color
+                } else {
+                    right_color
+                };
+                src.put_pixel(x, y, color);
+            }
+        }
+        let settings = PrintSettings {
+            orientation: PrintOrientation::Landscape,
+            paper: PaperSize::A4,
+            fit: PrintFit::Cover,
+            margin: PrintMargin::Normal,
+            ..PrintSettings::default()
+        };
+        let page = render_print_page_image(&src, &settings);
+        assert!(page.width() < 3000 && page.height() < 2000);
+
+        // 内容区四角与中心都应被图片颜色铺满（Cover 不应留白边）。
+        let margin_px = ((settings.margin.mm() / 25.4) * 150.0).round() as u32;
+        let margin_x = margin_px.min(page.width() / 3);
+        let margin_y = margin_px.min(page.height() / 3);
+        let content_w = (page.width() - margin_x * 2).max(1);
+        let content_h = (page.height() - margin_y * 2).max(1);
+        for (x, y) in [
+            (margin_x + 1, margin_y + 1),
+            (margin_x + content_w - 2, margin_y + 1),
+            (margin_x + 1, margin_y + content_h - 2),
+            (margin_x + content_w - 2, margin_y + content_h - 2),
+            (margin_x + content_w / 2, margin_y + content_h / 2),
+        ] {
+            assert_eq!(*page.get_pixel(x, y), center_color, "pixel ({x},{y})");
+        }
+        // 两侧颜色必须被裁掉，整页都不应出现左右区域的颜色。
+        assert!(
+            page.pixels()
+                .all(|pixel| *pixel != left_color && *pixel != right_color),
+            "outer thirds should be cropped out by Cover"
+        );
+        // 页面边缘仍为白色页边距。
+        assert_eq!(*page.get_pixel(0, 0), Rgba([255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn cleanup_temp_files_depends_on_outcome_not_message_text() {
+        let make_files = || {
+            let mut files = Vec::new();
+            for _ in 0..2 {
+                let path = make_temp_print_path();
+                std::fs::write(&path, b"png").expect("write temp print file");
+                files.push((path, false));
+            }
+            files
+        };
+
+        // 成功提交到名为「预览」的打印机：必须清理临时文件。
+        let submitted = make_files();
+        let submitted_result = Ok(PrintOutcome::Submitted(
+            "已发送打印任务至「预览」".to_owned(),
+        ));
+        cleanup_temp_print_files(&submitted_result, &submitted);
+        for (path, _) in &submitted {
+            assert!(!path.exists(), "submitted job should remove {path:?}");
+        }
+
+        // 失败的打印作业：必须清理临时文件。
+        let failed = make_files();
+        let failed_result: Result<PrintOutcome, PrintError> =
+            Err(PrintError::CommandFailed("失败".to_owned()));
+        cleanup_temp_print_files(&failed_result, &failed);
+        for (path, _) in &failed {
+            assert!(!path.exists(), "failed job should remove {path:?}");
+        }
+
+        // 已在预览中打开：保留临时文件供预览读取。
+        let preview = make_files();
+        let preview_result = Ok(PrintOutcome::OpenedInPreview(
+            "已在「预览」中打开".to_owned(),
+        ));
+        cleanup_temp_print_files(&preview_result, &preview);
+        for (path, _) in &preview {
+            assert!(path.exists(), "preview should keep {path:?}");
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     #[test]
