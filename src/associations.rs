@@ -649,7 +649,20 @@ foreach ($ext in $allExts) {
         $changed = $true
       }
     }
-    if (Test-Path $progKey) {
+    $ucStillViewrs = $false
+    foreach ($ucPath in @(
+      "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$dot\UserChoiceLatest\ProgId",
+      "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$dot\UserChoice"
+    )) {
+      if (Test-Path $ucPath) {
+        $ucVal = (Get-ItemProperty $ucPath -ErrorAction SilentlyContinue).ProgId
+        if (-not $ucVal) {
+          $ucVal = (Get-ItemProperty $ucPath -ErrorAction SilentlyContinue).'(default)'
+        }
+        if ($ucVal -eq $progId) { $ucStillViewrs = $true }
+      }
+    }
+    if ((Test-Path $progKey) -and (-not $ucStillViewrs)) {
       Remove-Item -Path $progKey -Recurse -Force -ErrorAction Stop
       $changed = $true
     }
@@ -723,17 +736,7 @@ fn apply_linux(selected: &BTreeSet<String>) -> Result<ApplyReport, String> {
     let mut registered_count = 0usize;
     let mut immediate_default_count = 0usize;
     for (mime, ext_count) in mimes {
-        let current = Command::new("xdg-mime")
-            .args(["query", "default", mime])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .trim()
-                    .to_ascii_lowercase()
-            })
-            .unwrap_or_default();
+        let current = query_linux_default(mime);
         if current.contains("viewrs") {
             // 已经是 ViewRS 默认打开方式：无实际变更，不重复写入也不计数。
             continue;
@@ -749,12 +752,178 @@ fn apply_linux(selected: &BTreeSet<String>) -> Result<ApplyReport, String> {
         immediate_default_count += ext_count;
     }
 
+    // 对未勾选但当前仍由 ViewRS 默认打开的 MIME，移除用户 mimeapps.list 中的 viewrs.desktop 条目。
+    let selected_mimes: BTreeSet<&'static str> =
+        selected.iter().map(|ext| mime_for_ext(ext)).collect();
+    let mut deselected_mimes = BTreeMap::<&'static str, usize>::new();
+    for ext in scanner::supported_extensions() {
+        if selected.contains(ext) {
+            continue;
+        }
+        let mime = mime_for_ext(ext);
+        if selected_mimes.contains(mime) {
+            continue;
+        }
+        *deselected_mimes.entry(mime).or_insert(0) += 1;
+    }
+
+    let mut unregistered_count = 0usize;
+    if !deselected_mimes.is_empty() {
+        let mut removable = Vec::<(&'static str, usize)>::new();
+        for (&mime, &ext_count) in &deselected_mimes {
+            if query_linux_default(mime).contains("viewrs") {
+                removable.push((mime, ext_count));
+            }
+        }
+        if !removable.is_empty()
+            && let Some(path) = mimeapps_list_path()
+        {
+            let mut content = match fs::read_to_string(&path) {
+                Ok(content) => content,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(err) => return Err(format!("读取 mimeapps.list 失败：{err}")),
+            };
+            let original = content.clone();
+            for (mime, ext_count) in removable {
+                let (next, removed) = remove_viewrs_from_mimeapps_content(&content, &[mime]);
+                if removed > 0 {
+                    content = next;
+                    unregistered_count += ext_count;
+                }
+            }
+            if content != original {
+                write_mimeapps_atomic(&path, &content)?;
+            }
+        }
+    }
+
     Ok(ApplyReport {
         registered_count,
-        unregistered_count: 0,
+        unregistered_count,
         immediate_default_count,
         needs_os_confirm_count: 0,
     })
+}
+
+#[cfg(target_os = "linux")]
+fn query_linux_default(mime: &str) -> String {
+    Command::new("xdg-mime")
+        .args(["query", "default", mime])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+fn mimeapps_list_path() -> Option<PathBuf> {
+    if let Some(config_home) = std::env::var_os("XDG_CONFIG_HOME")
+        && !config_home.is_empty()
+    {
+        return Some(PathBuf::from(config_home).join("mimeapps.list"));
+    }
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join(".config").join("mimeapps.list"))
+}
+
+#[cfg(target_os = "linux")]
+static MIMEAPPS_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(target_os = "linux")]
+fn write_mimeapps_atomic(path: &std::path::Path, content: &str) -> Result<(), String> {
+    // 若 `mimeapps.list` 是符号链接，先解析到真实目标再原子替换，避免把用户的点文件符号链接替换掉。
+    let target = if path.exists() {
+        fs::canonicalize(path).map_err(|err| format!("无法解析 mimeapps.list 符号链接：{err}"))?
+    } else {
+        path.to_path_buf()
+    };
+    let parent = target
+        .parent()
+        .ok_or_else(|| "无效的 mimeapps.list 路径".to_owned())?;
+    fs::create_dir_all(parent).map_err(|err| format!("无法创建配置目录：{err}"))?;
+    let seq = MIMEAPPS_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".mimeapps.list.tmp-{}-{seq}", std::process::id()));
+    if let Err(err) = write_new_private_file(&tmp_path, content.as_bytes()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("写入 mimeapps.list 临时文件失败：{err}"));
+    }
+    if let Err(err) = fs::rename(&tmp_path, &target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("更新 mimeapps.list 失败：{err}"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn write_new_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// 从 `mimeapps.list` 的 `[Default Applications]` 节中移除指定 MIME 的 `viewrs.desktop` 条目。
+///
+/// 返回更新后的文本与被移除的 MIME 条目数量；若同一行还包含其他默认程序则保留其余条目。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn remove_viewrs_from_mimeapps_content(content: &str, mimes: &[&str]) -> (String, usize) {
+    let mut out = String::new();
+    let mut in_default_section = false;
+    let mut removed = 0usize;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_default_section = trimmed == "[Default Applications]";
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if in_default_section
+            && let Some((key, value)) = line.split_once('=')
+            && mimes
+                .iter()
+                .any(|mime| key.trim().eq_ignore_ascii_case(mime))
+        {
+            let original: Vec<&str> = value
+                .split(';')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .collect();
+            let kept: Vec<&str> = original
+                .iter()
+                .copied()
+                .filter(|entry| !entry.eq_ignore_ascii_case("viewrs.desktop"))
+                .collect();
+            if kept.len() != original.len() {
+                removed += 1;
+                if kept.is_empty() {
+                    continue;
+                }
+                out.push_str(key.trim());
+                out.push('=');
+                out.push_str(&kept.join(";"));
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    (out, removed)
 }
 
 #[cfg(target_os = "macos")]
@@ -820,6 +989,32 @@ mod tests {
                 needs_os_confirm_count: 5,
             }
         );
+    }
+
+    #[test]
+    fn mimeapps_helper_removes_only_viewrs_entries_in_default_section() {
+        let content = "[Default Applications]\nimage/png=viewrs.desktop\nimage/jpeg=viewrs.desktop;eog.desktop\nimage/gif=eog.desktop\n[Added Associations]\nimage/webp=viewrs.desktop\n";
+        let (updated, removed) = remove_viewrs_from_mimeapps_content(
+            content,
+            &["image/png", "image/jpeg", "image/webp"],
+        );
+        assert_eq!(removed, 2);
+        assert_eq!(
+            updated,
+            "[Default Applications]\nimage/jpeg=eog.desktop\nimage/gif=eog.desktop\n[Added Associations]\nimage/webp=viewrs.desktop\n"
+        );
+    }
+
+    #[test]
+    fn mimeapps_helper_is_noop_when_no_matching_viewrs_entry() {
+        let content = "[Default Applications]\nimage/png=eog.desktop\nimage/jpeg=viewrs.desktop\n";
+        let (updated, removed) = remove_viewrs_from_mimeapps_content(content, &["image/png"]);
+        assert_eq!(removed, 0);
+        assert_eq!(updated, content);
+        let (empty_updated, empty_removed) =
+            remove_viewrs_from_mimeapps_content("", &["image/png"]);
+        assert_eq!(empty_removed, 0);
+        assert!(empty_updated.is_empty());
     }
 
     #[test]

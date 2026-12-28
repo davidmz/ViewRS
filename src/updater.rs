@@ -16,6 +16,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::settings;
 
+static UPDATE_DOWNLOAD_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// GitHub 仓库标识。
 pub const GITHUB_REPO: &str = "pandaJS404/ViewRS";
 /// Cloudflare 边缘缓存更新源基地址（Worker 免费反代缓存 GitHub Releases，无 R2 费用风险）。
@@ -183,11 +185,15 @@ pub fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
         patch: 0,
     });
 
+    let mut mirror_confirmed_uptodate = false;
     if let Ok(body) = curl_get_text(CF_LATEST_JSON)
         && let Some(cf_info) = parse_mirror_latest_json(&body)
         && let Some(remote) = SemVer::parse(&cf_info.tag_name)
     {
-        return Ok((remote > current).then_some(cf_info));
+        if remote > current {
+            return Ok(Some(cf_info));
+        }
+        mirror_confirmed_uptodate = true;
     }
 
     let fallback = match check_latest_via_web_redirect() {
@@ -201,6 +207,7 @@ pub fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
                 Some(info) => Ok(SemVer::parse(&info.tag_name)
                     .is_some_and(|remote| remote > current)
                     .then_some(info)),
+                None if mirror_confirmed_uptodate => Ok(None),
                 None => Err(redirect_err),
             };
         }
@@ -614,8 +621,7 @@ pub fn download_and_verify_update(
     progress.total_bytes.store(0, Ordering::Relaxed);
 
     let safe_name = sanitize_filename(&installer.name);
-    let dest_dir = std::env::temp_dir().join("viewrs-updates");
-    fs::create_dir_all(&dest_dir).map_err(|err| format!("无法创建临时下载目录：{err}"))?;
+    let dest_dir = create_update_download_dir()?;
     let dest_path = dest_dir.join(safe_name);
     let _ = fs::remove_file(&dest_path);
 
@@ -666,13 +672,40 @@ pub fn download_and_verify_update(
         ));
     }
 
+    ensure_regular_download_file(&dest_path)?;
     progress.stage.store(3, Ordering::Relaxed);
     Ok(dest_path)
+}
+
+fn create_update_download_dir() -> Result<PathBuf, String> {
+    let seq = UPDATE_DOWNLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
+    let run_name = format!("run-{}-{seq}", std::process::id());
+    let preferred = settings::settings_file_path()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .map(|parent| parent.join("updates").join(&run_name));
+    if let Some(dir) = preferred
+        && fs::create_dir_all(&dir).is_ok()
+    {
+        return Ok(dir);
+    }
+    let fallback = std::env::temp_dir().join(format!("viewrs-updates-{run_name}"));
+    fs::create_dir_all(&fallback).map_err(|err| format!("无法创建临时下载目录：{err}"))?;
+    Ok(fallback)
+}
+
+fn ensure_regular_download_file(path: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|err| format!("无法验证更新包文件：{err}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        let _ = fs::remove_file(path);
+        return Err("更新包不是普通文件，已拒绝使用".to_owned());
+    }
+    Ok(())
 }
 
 /// 在 Windows 上启动 Inno Setup 静默覆盖安装并在完成后自动重启 ViewRS。
 #[cfg(target_os = "windows")]
 pub fn launch_windows_silent_installer(installer_path: &Path) -> Result<(), String> {
+    ensure_regular_download_file(installer_path)?;
     Command::new(installer_path)
         .args([
             "/VERYSILENT",
@@ -933,10 +966,13 @@ fn get_str<'a>(map: &'a BTreeMap<String, JsonValue>, key: &str) -> Option<&'a st
     }
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
 fn parse_json(input: &str) -> Option<JsonValue> {
     let mut parser = JsonParser {
         bytes: input.as_bytes(),
         pos: 0,
+        depth: MAX_JSON_DEPTH,
     };
     let val = parser.parse_value()?;
     parser.skip_ws();
@@ -949,6 +985,7 @@ fn parse_json(input: &str) -> Option<JsonValue> {
 struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> JsonParser<'a> {
@@ -1066,6 +1103,16 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_array(&mut self) -> Option<JsonValue> {
+        if self.depth == 0 {
+            return None;
+        }
+        self.depth -= 1;
+        let result = self.parse_array_inner();
+        self.depth += 1;
+        result
+    }
+
+    fn parse_array_inner(&mut self) -> Option<JsonValue> {
         self.pos += 1; // '['
         let mut items = Vec::new();
         self.skip_ws();
@@ -1088,6 +1135,16 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_object(&mut self) -> Option<JsonValue> {
+        if self.depth == 0 {
+            return None;
+        }
+        self.depth -= 1;
+        let result = self.parse_object_inner();
+        self.depth += 1;
+        result
+    }
+
+    fn parse_object_inner(&mut self) -> Option<JsonValue> {
         self.pos += 1; // '{'
         let mut map = BTreeMap::new();
         self.skip_ws();
@@ -1510,6 +1567,24 @@ mod tests {
             })
         );
         assert!(SemVer::parse("v1.2.3-beta+build-7").is_none());
+    }
+
+    #[test]
+    fn parse_json_rejects_excessive_nesting() {
+        let nested = format!("{}{}", "[".repeat(100), "]".repeat(100));
+        assert!(parse_json(&nested).is_none());
+        let at_limit = format!(
+            "{}{}",
+            "[".repeat(MAX_JSON_DEPTH),
+            "]".repeat(MAX_JSON_DEPTH)
+        );
+        assert!(parse_json(&at_limit).is_some());
+        let over_limit = format!(
+            "{}{}",
+            "[".repeat(MAX_JSON_DEPTH + 1),
+            "]".repeat(MAX_JSON_DEPTH + 1)
+        );
+        assert!(parse_json(&over_limit).is_none());
     }
 
     #[test]
