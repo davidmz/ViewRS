@@ -4,7 +4,7 @@
 //! `svg`（`resvg`）与 `jxl`（`jxl-oxide`）通过 Cargo optional feature 独立启用。
 
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -313,7 +313,7 @@ fn decode_file_with_limit(
         .unwrap_or_default();
 
     match ext.as_str() {
-        "svg" | "svgz" => decode_svg(path),
+        "svg" | "svgz" => decode_svg(path, proxy_max_edge),
         "jxl" => match decode_jxl(path, proxy_max_edge) {
             Ok(img) => Ok(img),
             Err(jxl_err) => {
@@ -323,6 +323,37 @@ fn decode_file_with_limit(
         },
         _ => decode_raster(path, &ext, proxy_max_edge),
     }
+}
+
+/// 普通光栅图片文件允许读取的最大字节数（512 MiB）。
+const MAX_INPUT_FILE_BYTES: u64 = 512 * 1024 * 1024;
+/// SVG 源文件允许读取的最大字节数（128 MiB）。
+#[cfg(feature = "svg")]
+const MAX_SVG_FILE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// 读取整个文件前先按元数据校验大小，并只打开一次文件读取，避免异常巨型文件一次性读入内存。
+fn read_file_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, DecodeError> {
+    let file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > max_bytes {
+        return Err(DecodeError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "文件过大（{len} 字节，上限 {max_bytes} 字节）：{}",
+                path.display()
+            ),
+        )));
+    }
+    let mut buf = Vec::with_capacity(len as usize);
+    let mut limited = file.take(max_bytes.saturating_add(1));
+    limited.read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(DecodeError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("文件过大（超过 {max_bytes} 字节上限）：{}", path.display()),
+        )));
+    }
+    Ok(buf)
 }
 
 /// 超过该未压缩 RGB8 估算字节数（512 MiB，约 1.79 亿像素）的 JPEG 走 DCT 缩解，
@@ -528,7 +559,7 @@ fn decode_raster(
     ext: &str,
     proxy_max_edge: Option<u32>,
 ) -> Result<DecodedImage, DecodeError> {
-    let raw_bytes = fs::read(path)?;
+    let raw_bytes = read_file_bounded(path, MAX_INPUT_FILE_BYTES)?;
     let guessed = image::guess_format(&raw_bytes).ok();
 
     if guessed == Some(ImageFormat::Gif)
@@ -815,9 +846,9 @@ fn svg_system_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
     }))
 }
 
-/// 计算 SVG 光栅化目标尺寸与缩放系数：最长边不超过 `MAX_GPU_TEXTURE_EDGE` 并保持宽高比。
+/// 计算 SVG 光栅化目标尺寸与缩放系数：最长边不超过 `max_edge` 并保持宽高比。
 #[cfg(feature = "svg")]
-fn svg_raster_plan(raw_width: f32, raw_height: f32) -> (u32, u32, f32) {
+fn svg_raster_plan(raw_width: f32, raw_height: f32, max_edge: u32) -> (u32, u32, f32) {
     let raw_w = if raw_width.is_finite() {
         raw_width.max(1.0)
     } else {
@@ -828,7 +859,7 @@ fn svg_raster_plan(raw_width: f32, raw_height: f32) -> (u32, u32, f32) {
     } else {
         1.0
     };
-    let max_edge = MAX_GPU_TEXTURE_EDGE as f32;
+    let max_edge = max_edge.max(1) as f32;
     let longest = raw_w.max(raw_h);
     let scale = if longest > max_edge {
         max_edge / longest
@@ -841,11 +872,11 @@ fn svg_raster_plan(raw_width: f32, raw_height: f32) -> (u32, u32, f32) {
 }
 
 #[cfg(feature = "svg")]
-fn decode_svg(path: &Path) -> Result<DecodedImage, DecodeError> {
+fn decode_svg(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, DecodeError> {
     use resvg::tiny_skia::Pixmap;
     use resvg::usvg::{Options, Transform, Tree};
 
-    let svg_data = fs::read(path)?;
+    let svg_data = read_file_bounded(path, MAX_SVG_FILE_BYTES)?;
     let opt = Options {
         fontdb: svg_system_fontdb(),
         ..Options::default()
@@ -856,7 +887,8 @@ fn decode_svg(path: &Path) -> Result<DecodedImage, DecodeError> {
     })?;
 
     let size = tree.size();
-    let (width, height, scale) = svg_raster_plan(size.width(), size.height());
+    let cap = proxy_max_edge.map_or(MAX_GPU_TEXTURE_EDGE, |m| m.min(MAX_GPU_TEXTURE_EDGE));
+    let (width, height, scale) = svg_raster_plan(size.width(), size.height(), cap);
     let mut pixmap = Pixmap::new(width, height).ok_or_else(|| DecodeError::OptionalDecoder {
         format: "SVG",
         message: "无法分配 SVG 光栅化画布".to_owned(),
@@ -874,11 +906,27 @@ fn decode_svg(path: &Path) -> Result<DecodedImage, DecodeError> {
         }
     })?;
 
-    Ok(DecodedImage::from_rgba(rgba, "SVG".to_owned()))
+    let declared_width = if size.width().is_finite() {
+        size.width().round().max(1.0) as u32
+    } else {
+        1
+    };
+    let declared_height = if size.height().is_finite() {
+        size.height().round().max(1.0) as u32
+    } else {
+        1
+    };
+    let mut decoded = DecodedImage::from_rgba(rgba, "SVG".to_owned());
+    decoded.orig_width = declared_width;
+    decoded.orig_height = declared_height;
+    // 仅当代理上限确实低于 GPU 纹理上限且栅格化被缩小时，升级全分辨率解码才会得到更高清的结果。
+    let proxy_limit_active = proxy_max_edge.is_some_and(|m| m < MAX_GPU_TEXTURE_EDGE);
+    decoded.is_proxy = proxy_limit_active && (width != declared_width || height != declared_height);
+    Ok(decoded)
 }
 
 #[cfg(not(feature = "svg"))]
-fn decode_svg(_path: &Path) -> Result<DecodedImage, DecodeError> {
+fn decode_svg(_path: &Path, _proxy_max_edge: Option<u32>) -> Result<DecodedImage, DecodeError> {
     Err(DecodeError::FeatureDisabled {
         format: "SVG",
         feature: "svg",
@@ -894,6 +942,31 @@ fn decode_jxl(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, 
                 format: "JXL",
                 message: err.to_string(),
             })?;
+    // 与 `high_res_decode_limits` 的 2 GiB 分配上限保持一致，避免巨图 `Vec::with_capacity` 触发 OOM abort。
+    const MAX_JXL_RGBA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    let header_width = image.width();
+    let header_height = image.height();
+    if header_width == 0 || header_height == 0 {
+        return Err(DecodeError::OptionalDecoder {
+            format: "JXL",
+            message: format!("JXL 图像尺寸无效（{header_width}×{header_height}）"),
+        });
+    }
+    let header_rgba_bytes = u64::from(header_width)
+        .checked_mul(u64::from(header_height))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| DecodeError::OptionalDecoder {
+            format: "JXL",
+            message: "JXL 图像尺寸溢出".to_owned(),
+        })?;
+    if header_rgba_bytes > MAX_JXL_RGBA_BYTES {
+        return Err(DecodeError::OptionalDecoder {
+            format: "JXL",
+            message: format!(
+                "JXL 图像过大（{header_width}×{header_height}，需 {header_rgba_bytes} 字节）"
+            ),
+        });
+    }
     let render = image
         .render_frame(0)
         .map_err(|err| DecodeError::OptionalDecoder {
@@ -904,10 +977,14 @@ fn decode_jxl(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, 
     let width = fb.width() as u32;
     let height = fb.height() as u32;
     let channels = fb.channels();
+    if channels == 0 {
+        return Err(DecodeError::OptionalDecoder {
+            format: "JXL",
+            message: "JXL 图像通道数为 0".to_owned(),
+        });
+    }
     let buf = fb.buf();
 
-    // 与 `high_res_decode_limits` 的 2 GiB 分配上限保持一致，避免巨图 `Vec::with_capacity` 触发 OOM abort。
-    const MAX_JXL_RGBA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
     let rgba_bytes_len = u64::from(width)
         .checked_mul(u64::from(height))
         .and_then(|pixels| pixels.checked_mul(4))
@@ -1066,7 +1143,7 @@ pub fn decode_thumbnail_file(path: &Path, max_edge: u32) -> Result<Arc<RenderIma
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     if ext == "gif" || ext == "webp" {
-        let raw_bytes = fs::read(path)?;
+        let raw_bytes = read_file_bounded(path, MAX_INPUT_FILE_BYTES)?;
         let raw_slice = raw_bytes.as_slice();
         let mut reader = match image::guess_format(raw_slice).ok() {
             Some(fmt) => image::ImageReader::with_format(Cursor::new(raw_slice), fmt),
@@ -1296,7 +1373,7 @@ mod tests {
     #[cfg(feature = "svg")]
     #[test]
     fn huge_svg_dimensions_are_clamped_before_rasterizing() {
-        let (w, h, scale) = svg_raster_plan(50_000.0, 50_000.0);
+        let (w, h, scale) = svg_raster_plan(50_000.0, 50_000.0, MAX_GPU_TEXTURE_EDGE);
         assert_eq!((w, h), (MAX_GPU_TEXTURE_EDGE, MAX_GPU_TEXTURE_EDGE));
         assert!((scale - MAX_GPU_TEXTURE_EDGE as f32 / 50_000.0).abs() < 1e-6);
 
@@ -1310,10 +1387,56 @@ mod tests {
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="50000" height="50"></svg>"##,
         )
         .expect("write huge svg");
-        let img = decode_file(&svg_path).expect("decode huge svg without OOM");
+        let img = decode_file_for_display_full(&svg_path).expect("decode huge svg without OOM");
         let _ = fs::remove_dir_all(&dir);
         assert_eq!((img.width, img.height), (MAX_GPU_TEXTURE_EDGE, 16));
         assert!(img.width <= MAX_GPU_TEXTURE_EDGE && img.height <= MAX_GPU_TEXTURE_EDGE);
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn svg_raster_plan_respects_small_and_proxy_caps() {
+        let (w, h, scale) = svg_raster_plan(400.0, 200.0, 160);
+        assert_eq!((w, h), (160, 80));
+        assert!((scale - 0.4).abs() < 1e-6);
+
+        let (w, h, scale) = svg_raster_plan(400.0, 200.0, 2048);
+        assert_eq!((w, h), (400, 200));
+        assert!((scale - 1.0).abs() < 1e-6);
+
+        let (w, h, scale) = svg_raster_plan(4000.0, 2000.0, 2048);
+        assert_eq!((w, h), (2048, 1024));
+        assert!((scale - 0.512).abs() < 1e-6);
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn decode_svg_respects_proxy_cap_and_preserves_declared_dimensions() {
+        let dir = std::env::temp_dir().join(format!("viewrs-svg-proxy-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let svg_path = dir.join("proxy.svg");
+        fs::write(
+            &svg_path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="#336699"/></svg>"##,
+        )
+        .expect("write svg");
+        let img = decode_svg(&svg_path, Some(160)).expect("decode capped svg");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!((img.width, img.height), (160, 80));
+        assert_eq!((img.orig_width, img.orig_height), (400, 200));
+        assert!(img.is_proxy);
+    }
+
+    #[test]
+    fn read_file_bounded_rejects_oversized_files() {
+        let dir = std::env::temp_dir().join(format!("viewrs-bounded-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("payload.bin");
+        fs::write(&path, [7u8; 64]).expect("write payload");
+        assert!(read_file_bounded(&path, 16).is_err());
+        let ok = read_file_bounded(&path, 64).expect("read within bound");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(ok.len(), 64);
     }
 
     #[cfg(feature = "svg")]

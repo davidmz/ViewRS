@@ -180,7 +180,7 @@ impl ImageCache {
 
     /// 统计 `files` 列表中已缓存（原始方向 0°）的图片数量。
     #[must_use]
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn cached_count_for(&self, files: &[PathBuf]) -> usize {
         let Ok(guard) = self.inner.lock() else {
             return 0;
@@ -355,6 +355,7 @@ impl ThumbnailCache {
 
     /// 统计 `files` 列表中已生成缩略图或已尝试解码（含失败）的图片数量。
     #[must_use]
+    #[cfg(test)]
     pub fn loaded_count_for(&self, files: &[PathBuf]) -> usize {
         let Ok(guard) = self.inner.lock() else {
             return 0;
