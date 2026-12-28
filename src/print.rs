@@ -5,14 +5,15 @@
 //!   与实际打印输出，彻底避免 Windows 11 经典 WIA 向导横图裁切、英文按钮与样式陈旧问题。
 //! - 所有外部命令均通过环境变量或直接 argv 传递参数，严禁拼接 shell 字符串。
 
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use image::{Rgba, RgbaImage, imageops};
+use image::{ImageFormat, Rgba, RgbaImage, imageops};
 use thiserror::Error;
 
-use crate::decoder::DecodedImage;
+use crate::decoder::Rotation;
 use crate::i18n::Locale;
 
 static TEMP_PRINT_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -443,11 +444,79 @@ pub enum PrintError {
     CommandFailed(String),
 }
 
-/// 构造唯一临时打印文件路径（位于系统临时目录）。
-pub fn make_temp_print_path() -> PathBuf {
+fn temp_print_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("viewrs-print-{}", std::process::id()))
+}
+
+fn ensure_temp_print_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        match builder.create(dir) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let meta = std::fs::symlink_metadata(dir)?;
+                if meta.is_dir() && !meta.file_type().is_symlink() {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        "临时打印目录被非目录项占用",
+                    ))
+                }
+            }
+            Err(err) => Err(err),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+fn next_temp_print_path_in(dir: &Path) -> PathBuf {
     let seq = TEMP_PRINT_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    std::env::temp_dir().join(format!("viewrs-print-{pid}-{seq}.png"))
+    dir.join(format!("viewrs-print-{pid}-{seq}.png"))
+}
+
+/// 构造唯一临时打印文件路径（位于每进程独立的系统临时子目录）。
+#[cfg(test)]
+pub fn make_temp_print_path() -> PathBuf {
+    let dir = temp_print_dir();
+    let _ = ensure_temp_print_dir(&dir);
+    next_temp_print_path_in(&dir)
+}
+
+/// 以 `create_new` 在进程专属子目录内写入临时 PNG，避免覆盖 `/tmp` 中预置的符号链接。
+fn write_temp_print_png(page: &RgbaImage) -> Result<PathBuf, PrintError> {
+    let dir = temp_print_dir();
+    ensure_temp_print_dir(&dir).map_err(|err| PrintError::TempFileWrite(err.to_string()))?;
+    let path = next_temp_print_path_in(&dir);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
+        .open(&path)
+        .map_err(|err| PrintError::TempFileWrite(err.to_string()))?;
+    let mut writer = BufWriter::new(file);
+    if let Err(err) = page.write_to(&mut writer, ImageFormat::Png) {
+        drop(writer);
+        let _ = std::fs::remove_file(&path);
+        return Err(PrintError::TempFileWrite(err.to_string()));
+    }
+    if let Err(err) = writer.flush() {
+        drop(writer);
+        let _ = std::fs::remove_file(&path);
+        return Err(PrintError::TempFileWrite(err.to_string()));
+    }
+    Ok(path)
 }
 
 /// 提取错误输出的首条有效非空行并做长度截断，避免多行 stderr 撑满界面提示。
@@ -664,36 +733,62 @@ $doc.Print()
     cmd
 }
 
-/// 批量按 `PrintSettings` 合成高清整页并发送为单个多页打印作业（阻塞调用，应在后台线程执行）。
-pub fn print_images_with_settings(
-    images: &[std::sync::Arc<DecodedImage>],
+/// 逐张按完整原分辨率解码（含旋转）、排版并写入临时 PNG，然后一次性提交多页打印任务。
+#[allow(dead_code)]
+pub fn print_paths_with_settings(
+    items: &[(PathBuf, u8)],
     settings: &PrintSettings,
 ) -> Result<String, PrintError> {
-    if images.is_empty() {
+    if items.is_empty() {
         return Err(PrintError::NoImage);
     }
 
-    let mut prepared: Vec<(PathBuf, bool)> = Vec::with_capacity(images.len());
-    for image in images {
-        let resolved = settings
-            .orientation
-            .resolve_for_image(image.width, image.height);
-        let landscape = resolved == PrintOrientation::Landscape;
-        let rgba = image.to_rgba_image();
-        let page = render_print_page_image(&rgba, settings);
-        let temp_path = make_temp_print_path();
-        if let Err(err) = page.save(&temp_path) {
-            for (p, _) in &prepared {
-                let _ = std::fs::remove_file(p);
+    let mut prepared: Vec<(PathBuf, bool)> = Vec::with_capacity(items.len());
+    for (path, rotation_turns) in items {
+        match prepare_print_page_from_path(path, *rotation_turns, settings) {
+            Ok(entry) => prepared.push(entry),
+            Err(err) => {
+                for (p, _) in &prepared {
+                    let _ = std::fs::remove_file(p);
+                }
+                return Err(err);
             }
-            return Err(PrintError::TempFileWrite(err.to_string()));
         }
-        prepared.push((temp_path, landscape));
     }
 
     let result = dispatch_prepared_pages(&prepared, settings);
     cleanup_temp_print_files(&result, &prepared);
     result.map(PrintOutcome::into_message)
+}
+
+fn prepare_print_page_from_path(
+    path: &Path,
+    rotation_turns: u8,
+    settings: &PrintSettings,
+) -> Result<(PathBuf, bool), PrintError> {
+    let mut decoded = crate::decoder::decode_file_full(path).map_err(|err| {
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("图片");
+        PrintError::CommandFailed(format!("读取「{name}」失败：{err}"))
+    })?;
+    match rotation_turns % 4 {
+        1 => decoded = decoded.rotated(Rotation::Cw90),
+        2 => {
+            decoded = decoded.rotated(Rotation::Cw90);
+            decoded = decoded.rotated(Rotation::Cw90);
+        }
+        3 => decoded = decoded.rotated(Rotation::Ccw90),
+        _ => {}
+    }
+    let landscape = settings
+        .orientation
+        .resolve_for_image(decoded.width, decoded.height)
+        == PrintOrientation::Landscape;
+    let rgba = decoded.to_rgba_image();
+    drop(decoded);
+    let page = render_print_page_image(&rgba, settings);
+    drop(rgba);
+    let temp_path = write_temp_print_png(&page)?;
+    Ok((temp_path, landscape))
 }
 
 #[cfg(target_os = "windows")]
@@ -736,16 +831,91 @@ fn dispatch_prepared_pages(
     }
 }
 
+/// 依据页面已解析的方向标志生成 CUPS 打印设置（`Auto` 下按实际页面方向提交）。
+#[allow(dead_code)]
+fn resolved_cups_settings(settings: &PrintSettings, landscape: bool) -> PrintSettings {
+    let mut resolved = settings.clone();
+    resolved.orientation = if landscape {
+        PrintOrientation::Landscape
+    } else {
+        PrintOrientation::Portrait
+    };
+    resolved
+}
+
+/// 将连续且方向相同的页面分组，供 CUPS 按方向分别提交。
+#[allow(dead_code)]
+fn group_pages_by_orientation(pages: &[(PathBuf, bool)]) -> Vec<&[(PathBuf, bool)]> {
+    let mut groups = Vec::new();
+    let mut start = 0usize;
+    while start < pages.len() {
+        let landscape = pages[start].1;
+        let mut end = start + 1;
+        while end < pages.len() && pages[end].1 == landscape {
+            end += 1;
+        }
+        groups.push(&pages[start..end]);
+        start = end;
+    }
+    groups
+}
+
+/// CUPS 单组页面分发结果：macOS 上 `lp` 失败时交由调用方统一打开剩余页面的预览。
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+enum GroupOutcome {
+    Submitted(PrintOutcome),
+    #[cfg(target_os = "macos")]
+    PreviewFallback,
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn dispatch_prepared_pages(
     pages: &[(PathBuf, bool)],
     settings: &PrintSettings,
 ) -> Result<PrintOutcome, PrintError> {
+    let groups = group_pages_by_orientation(pages);
+    if groups.len() <= 1 {
+        let landscape = pages.first().is_some_and(|(_, landscape)| *landscape);
+        let group_settings = resolved_cups_settings(settings, landscape);
+        return match dispatch_single_page_group(pages, &group_settings)? {
+            GroupOutcome::Submitted(outcome) => Ok(outcome),
+            #[cfg(target_os = "macos")]
+            GroupOutcome::PreviewFallback => open_in_preview(pages),
+        };
+    }
+
+    let mut group_start = 0usize;
+    for group in &groups {
+        let landscape = group.first().is_some_and(|(_, landscape)| *landscape);
+        let group_settings = resolved_cups_settings(settings, landscape);
+        match dispatch_single_page_group(group, &group_settings)? {
+            GroupOutcome::Submitted(_) => {}
+            #[cfg(target_os = "macos")]
+            GroupOutcome::PreviewFallback => {
+                // 已提交成功的分组无需再预览，清理其临时文件后把当前及后续全部页面交给「预览」。
+                for (path, _) in &pages[..group_start] {
+                    let _ = std::fs::remove_file(path);
+                }
+                return open_in_preview(&pages[group_start..]);
+            }
+        }
+        group_start += group.len();
+    }
+    Ok(PrintOutcome::Submitted(submitted_message(
+        pages.len(),
+        settings,
+    )))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn dispatch_single_page_group(
+    pages: &[(PathBuf, bool)],
+    settings: &PrintSettings,
+) -> Result<GroupOutcome, PrintError> {
     match build_lp_command(pages, settings).output() {
-        Ok(output) if output.status.success() => Ok(PrintOutcome::Submitted(submitted_message(
-            pages.len(),
-            settings,
-        ))),
+        Ok(output) if output.status.success() => Ok(GroupOutcome::Submitted(
+            PrintOutcome::Submitted(submitted_message(pages.len(), settings)),
+        )),
         Ok(output) => {
             #[cfg(target_os = "macos")]
             {
@@ -754,24 +924,25 @@ fn dispatch_prepared_pages(
                     "macOS lp 打印失败，回退至预览：{}",
                     first_line_error(&stderr)
                 );
-                open_in_preview(pages)
+                Ok(GroupOutcome::PreviewFallback)
             }
             #[cfg(target_os = "linux")]
             {
                 let lp_detail = lp_failure_detail(&output);
                 log::warn!("Linux lp 打印失败，回退至 lpr：{lp_detail}");
-                fallback_to_lpr(pages, settings, lp_detail, false)
+                fallback_to_lpr(pages, settings, lp_detail, false).map(GroupOutcome::Submitted)
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             #[cfg(target_os = "macos")]
             {
                 log::warn!("未检测到 macOS lp 服务，回退至预览");
-                open_in_preview(pages)
+                Ok(GroupOutcome::PreviewFallback)
             }
             #[cfg(target_os = "linux")]
             {
                 fallback_to_lpr(pages, settings, "未找到 lp 命令".to_owned(), true)
+                    .map(GroupOutcome::Submitted)
             }
         }
         Err(err) => Err(PrintError::CommandFailed(err.to_string())),
@@ -881,6 +1052,42 @@ mod tests {
         let name = a.file_name().and_then(|s| s.to_str()).unwrap_or("");
         assert!(name.starts_with("viewrs-print-"));
         assert!(name.ends_with(".png"));
+    }
+
+    #[test]
+    fn auto_orientation_resolves_landscape_for_cups_pages() {
+        let pages = vec![(PathBuf::from("landscape.png"), true)];
+        let auto_settings = PrintSettings::default();
+        assert_eq!(auto_settings.orientation, PrintOrientation::Auto);
+
+        let resolved = resolved_cups_settings(&auto_settings, true);
+        let lp_cmd = build_lp_command(&pages, &resolved);
+        let lp_args: Vec<&OsStr> = lp_cmd.get_args().collect();
+        assert!(
+            lp_args.windows(2).any(|pair| {
+                pair[0] == OsStr::new("-o") && pair[1] == OsStr::new("orientation-requested=4")
+            }),
+            "Auto + landscape page must request landscape CUPS orientation"
+        );
+
+        let resolved_portrait = resolved_cups_settings(&auto_settings, false);
+        let lp_cmd_portrait = build_lp_command(&pages, &resolved_portrait);
+        let lp_args: Vec<&OsStr> = lp_cmd_portrait.get_args().collect();
+        assert!(!lp_args.windows(2).any(|pair| {
+            pair[0] == OsStr::new("-o") && pair[1] == OsStr::new("orientation-requested=4")
+        }));
+
+        let mixed = vec![
+            (PathBuf::from("a.png"), true),
+            (PathBuf::from("b.png"), true),
+            (PathBuf::from("c.png"), false),
+            (PathBuf::from("d.png"), true),
+        ];
+        let groups = group_pages_by_orientation(&mixed);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].len(), 2);
+        assert_eq!(groups[1].len(), 1);
+        assert_eq!(groups[2].len(), 1);
     }
 
     #[test]

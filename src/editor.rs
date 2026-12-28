@@ -632,32 +632,71 @@ pub fn encode_image_to_path(
     })
 }
 
-/// 批量导出多张图片（阻塞调用，应在后台线程执行）。
+/// 批量导出结果：成功数量、最后写入路径与逐文件失败列表。
+#[derive(Clone, Debug)]
+pub struct BatchExportResult {
+    pub exported_count: usize,
+    pub last_path: PathBuf,
+    pub failures: Vec<(PathBuf, String)>,
+}
+
+/// 批量导出多张图片（阻塞调用，应在后台线程执行）；单个文件失败时继续处理其余图片。
 pub fn batch_export(
     targets: &[(PathBuf, Option<RgbaImage>)],
     settings: &ExportSettings,
     edited_flag: bool,
-) -> Result<(usize, PathBuf), String> {
+) -> Result<BatchExportResult, String> {
     if targets.is_empty() {
         return Err("没有可导出的图片".to_owned());
     }
     let mut last_path = PathBuf::new();
-    let mut count = 0usize;
+    let mut exported_count = 0usize;
+    let mut failures = Vec::new();
 
     for (path, preloaded_rgba) in targets {
-        let rgba = match preloaded_rgba {
-            Some(buf) => buf.clone(),
-            None => decoder::decode_file_full(path)
-                .map_err(|err| format!("读取 {} 失败：{err}", path.display()))?
-                .to_rgba_image(),
-        };
-        let dest = unique_export_path(path, settings, edited_flag);
-        encode_image_to_path(&rgba, &dest, settings)?;
-        last_path = dest;
-        count += 1;
+        match export_single_target(path, preloaded_rgba.as_ref(), settings, edited_flag) {
+            Ok(dest) => {
+                last_path = dest;
+                exported_count += 1;
+            }
+            Err(err) => failures.push((path.clone(), err)),
+        }
     }
 
-    Ok((count, last_path))
+    if exported_count == 0 {
+        return Err(format!(
+            "全部 {} 张图片导出失败：{}",
+            failures.len(),
+            failures
+                .iter()
+                .map(|(path, err)| format!("{}：{err}", path.display()))
+                .collect::<Vec<_>>()
+                .join("；")
+        ));
+    }
+
+    Ok(BatchExportResult {
+        exported_count,
+        last_path,
+        failures,
+    })
+}
+
+fn export_single_target(
+    path: &Path,
+    preloaded_rgba: Option<&RgbaImage>,
+    settings: &ExportSettings,
+    edited_flag: bool,
+) -> Result<PathBuf, String> {
+    let rgba = match preloaded_rgba {
+        Some(buf) => buf.clone(),
+        None => decoder::decode_file_full(path)
+            .map_err(|err| format!("读取 {} 失败：{err}", path.display()))?
+            .to_rgba_image(),
+    };
+    let dest = unique_export_path(path, settings, edited_flag);
+    encode_image_to_path(&rgba, &dest, settings)?;
+    Ok(dest)
 }
 
 fn composite_over_white(src: &RgbaImage) -> RgbImage {
@@ -833,6 +872,44 @@ mod tests {
         assert_eq!(
             p2.file_name().and_then(|s| s.to_str()),
             Some("photo_edited.png")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_export_skips_corrupt_file_and_records_failure() {
+        let dir = std::env::temp_dir().join(format!("viewrs-batch-export-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let out_dir = dir.join("out");
+        fs::create_dir_all(&out_dir).expect("mkdir out");
+
+        let first = dir.join("first.png");
+        let second = dir.join("second.png");
+        let corrupt = dir.join("corrupt.png");
+        let pixel = RgbaImage::from_pixel(8, 6, Rgba([10, 20, 30, 255]));
+        pixel.save(&first).expect("save first");
+        pixel.save(&second).expect("save second");
+        fs::write(&corrupt, b"not a valid image").expect("write corrupt");
+
+        let settings = ExportSettings {
+            format: ExportFormat::Png,
+            output_dir: Some(out_dir.clone()),
+            ..ExportSettings::default()
+        };
+        let targets = vec![(first, None), (corrupt.clone(), None), (second, None)];
+        let result =
+            batch_export(&targets, &settings, false).expect("batch export partial success");
+
+        assert_eq!(result.exported_count, 2);
+        assert_eq!(result.failures.len(), 1);
+        assert_eq!(result.failures[0].0, corrupt);
+        assert_eq!(result.last_path, out_dir.join("second.png"));
+        assert!(out_dir.join("first.png").exists());
+        assert!(out_dir.join("second.png").exists());
+        assert_eq!(
+            fs::read_dir(&out_dir).expect("read out dir").count(),
+            2,
+            "only valid images should be exported"
         );
         let _ = fs::remove_dir_all(&dir);
     }
