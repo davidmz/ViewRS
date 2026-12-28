@@ -317,7 +317,8 @@ impl ViewRsApp {
             settings.output_dir = None;
         }
         let from_editor = self.export_from_editor;
-        let targets: Vec<(PathBuf, Option<image::RgbaImage>)> = if from_editor {
+        let mut rotated_current: Option<(PathBuf, Option<Arc<DecodedImage>>, u8)> = None;
+        let mut targets: Vec<(PathBuf, Option<image::RgbaImage>)> = if from_editor {
             let Some(path) = self.editor_source_path.clone() else {
                 return;
             };
@@ -328,18 +329,21 @@ impl ViewRsApp {
             vec![(path, Some(edited))]
         } else {
             let selected = self.selected_export_indices();
+            let turns = self.rotation_turns % 4;
             selected
                 .into_iter()
                 .filter_map(|idx| {
                     let path = self.files.get(idx)?.clone();
-                    let pre = if idx == self.current_index && !self.rotation_turns.is_multiple_of(4)
-                    {
-                        self.load_current_full_image()
-                            .map(|img| img.to_rgba_image())
-                    } else {
-                        None
-                    };
-                    Some((path, pre))
+                    if idx == self.current_index && turns != 0 {
+                        let displayed_full =
+                            if self.displayed_path.as_deref() == Some(path.as_path()) {
+                                self.current_image.clone().filter(|image| !image.is_proxy)
+                            } else {
+                                None
+                            };
+                        rotated_current = Some((path.clone(), displayed_full, turns));
+                    }
+                    Some((path, None))
                 })
                 .collect()
         };
@@ -350,9 +354,29 @@ impl ViewRsApp {
         self.export_submitting = true;
         cx.notify();
 
-        let task = cx
-            .background_executor()
-            .spawn(async move { editor::batch_export(&targets, &settings, from_editor) });
+        let task = cx.background_executor().spawn(async move {
+            if let Some((path, displayed_full, turns)) = rotated_current {
+                let rgba = match displayed_full {
+                    Some(image) => image.to_rgba_image(),
+                    None => {
+                        let mut full = match decoder::decode_file_full(&path) {
+                            Ok(img) => img,
+                            Err(err) => {
+                                return Err(format!("读取 {} 失败：{err}", path.display()));
+                            }
+                        };
+                        for _ in 0..turns {
+                            full = full.rotated(Rotation::Cw90);
+                        }
+                        full.to_rgba_image()
+                    }
+                };
+                if let Some(entry) = targets.iter_mut().find(|(p, _)| p == &path) {
+                    entry.1 = Some(rgba);
+                }
+            }
+            editor::batch_export(&targets, &settings, from_editor)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {

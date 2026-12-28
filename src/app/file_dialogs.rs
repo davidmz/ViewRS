@@ -1,5 +1,6 @@
 //! 文件删除确认、原位重命名弹窗与中文 IME 文本输入支持。
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
 
@@ -65,12 +66,16 @@ impl ViewRsApp {
                 let scan_was_in_flight = self.scan_in_flight;
                 self.scan_generation = self.scan_generation.wrapping_add(1);
                 self.scan_in_flight = false;
+                self.load_generation = self.load_generation.wrapping_add(1);
+                self.full_res_loading_gen = None;
                 self.cache.invalidate_path(&path);
                 self.thumbs.invalidate_path(&path);
                 let was_current = self.files.get(self.current_index) == Some(&path)
                     || self.displayed_path.as_deref() == Some(path.as_path());
                 if let Some(idx) = self.files.iter().position(|p| p == &path) {
                     self.files.remove(idx);
+                    shift_selection_after_removal(&mut self.export_selected, idx);
+                    shift_selection_after_removal(&mut self.print_selected, idx);
                     if idx < self.current_index {
                         self.current_index -= 1;
                     } else if idx == self.current_index && self.current_index >= self.files.len() {
@@ -278,6 +283,8 @@ impl ViewRsApp {
         let scan_was_in_flight = self.scan_in_flight;
         self.scan_generation = self.scan_generation.wrapping_add(1);
         self.scan_in_flight = false;
+        self.load_generation = self.load_generation.wrapping_add(1);
+        self.full_res_loading_gen = None;
         let was_displayed = self.displayed_path.as_deref() == Some(old_path.as_path());
         if let Some(idx) = self.files.iter().position(|p| p == &old_path) {
             self.files[idx] = new_path.clone();
@@ -300,6 +307,11 @@ impl ViewRsApp {
         self.close_rename_dialog(window, cx);
         if scan_was_in_flight {
             self.rescan_directory_async(window, cx, new_path.clone());
+        }
+        if self.displayed_path.as_deref() != Some(new_path.as_path())
+            && self.files.get(self.current_index) == Some(&new_path)
+        {
+            self.load_current_image(true, None, cx);
         }
         let msg = match locale {
             Locale::ZhCn => format!("已重命名为：{new_file_name}"),
@@ -861,6 +873,16 @@ impl ViewRsApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(panel)
     }
+}
+
+/// 列表移除某个下标后，同步重映射打印/导出选择集合：丢弃该下标，其后的下标全部前移一位。
+fn shift_selection_after_removal(selected: &mut BTreeSet<usize>, removed_idx: usize) {
+    *selected = selected
+        .iter()
+        .copied()
+        .filter(|&idx| idx != removed_idx)
+        .map(|idx| if idx > removed_idx { idx - 1 } else { idx })
+        .collect();
 }
 
 fn prev_char_boundary(s: &str, byte_idx: usize) -> usize {

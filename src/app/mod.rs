@@ -1314,22 +1314,6 @@ impl ViewRsApp {
         cx.notify();
     }
 
-    fn load_current_full_image(&self) -> Option<Arc<DecodedImage>> {
-        let path = self.files.get(self.current_index)?;
-        if self.displayed_path.as_deref() == Some(path.as_path())
-            && let Some(image) = self.current_image.as_ref()
-            && !image.is_proxy
-        {
-            return Some(Arc::clone(image));
-        }
-        let mut full = decoder::decode_file_full(path).ok()?;
-        let turns = self.rotation_turns % 4;
-        for _ in 0..turns {
-            full = full.rotated(Rotation::Cw90);
-        }
-        Some(Arc::new(full))
-    }
-
     fn copy_current_to_clipboard(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
         let Some(path) = self.files.get(self.current_index).cloned() else {

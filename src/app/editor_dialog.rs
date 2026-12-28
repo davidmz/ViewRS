@@ -1,19 +1,20 @@
 //! 轻量图片编辑（裁剪、旋转、翻转、调色、快速保存）弹窗与交互。
 
 use std::borrow::Cow;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use arboard::{Clipboard, ImageData};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, StatefulInteractiveElement, Styled, Window, div, img, px, rgb,
-    svg,
+    MouseMoveEvent, ParentElement, RenderImage, StatefulInteractiveElement, Styled, Window, div,
+    img, px, rgb, svg,
 };
 
 use super::ViewRsApp;
 use super::theme::{CropDragMode, ThemeMode, ThemePalette};
 use super::widgets::{editor_stepper_row, option_chip};
-use crate::decoder::Rotation;
+use crate::decoder::{self, Rotation};
 use crate::editor::{
     self, CropAspect, CropRect, EditAdjustments, ExportFormat, ExportSettings, ResizePreset,
 };
@@ -36,10 +37,32 @@ impl ViewRsApp {
         }
     }
 
+    fn install_editor_source(
+        &mut self,
+        source_path: Option<PathBuf>,
+        base_rgba: Arc<image::RgbaImage>,
+        preview_base: Arc<image::RgbaImage>,
+        preview: Arc<RenderImage>,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_edits = EditAdjustments::default();
+        if let Some(old) = self.editor_preview.replace(preview) {
+            cx.drop_image(old, None);
+        }
+        self.editor_base_rgba = Some(base_rgba);
+        self.editor_preview_base = Some(preview_base);
+        self.editor_source_path = source_path;
+        self.editor_crop_drag = None;
+        self.editor_saving = false;
+        self.editor_session_gen = self.editor_session_gen.wrapping_add(1);
+        self.show_editor_dialog = true;
+        cx.notify();
+    }
+
     pub(super) fn open_editor_dialog(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
         let source_path = self.files.get(self.current_index).cloned();
-        let Some(image) = self.load_current_full_image() else {
+        let Some(path) = source_path.clone() else {
             let locale = self.locale();
             self.show_toast(
                 locale.pick(
@@ -53,21 +76,108 @@ impl ViewRsApp {
             );
             return;
         };
-        let base_rgba = Arc::new(image.to_rgba_image());
-        let preview_base = Self::scaled_editor_preview_base(&base_rgba);
-        self.editor_edits = EditAdjustments::default();
-        let preview = editor::build_editor_preview(&preview_base, &self.editor_edits, 900);
-        if let Some(old) = self.editor_preview.replace(preview) {
-            cx.drop_image(old, None);
+        let turns = self.rotation_turns % 4;
+        let displayed_full = if self.displayed_path.as_deref() == Some(path.as_path()) {
+            self.current_image.clone().filter(|image| !image.is_proxy)
+        } else {
+            None
+        };
+        if let Some(image) = displayed_full {
+            let base_rgba = Arc::new(image.to_rgba_image());
+            let preview_base = Self::scaled_editor_preview_base(&base_rgba);
+            let preview =
+                editor::build_editor_preview(&preview_base, &EditAdjustments::default(), 900);
+            self.install_editor_source(source_path, base_rgba, preview_base, preview, cx);
+            return;
         }
-        self.editor_base_rgba = Some(base_rgba);
-        self.editor_preview_base = Some(preview_base);
-        self.editor_source_path = source_path;
+
+        let request_load_gen = self.load_generation;
+        self.editor_session_gen = self.editor_session_gen.wrapping_add(1);
+        let session_gen = self.editor_session_gen;
+        self.editor_base_rgba = None;
+        self.editor_preview_base = None;
+        self.editor_source_path = None;
         self.editor_crop_drag = None;
         self.editor_saving = false;
-        self.editor_session_gen = self.editor_session_gen.wrapping_add(1);
         self.show_editor_dialog = true;
+        let locale = self.locale();
+        self.show_toast(
+            locale.pick(
+                "正在加载原图…",
+                "正在載入原圖…",
+                "Loading full-resolution image…",
+                "元の画像を読み込んでいます…",
+            ),
+            false,
+            cx,
+        );
         cx.notify();
+
+        let path_for_worker = path.clone();
+        let task = cx.background_executor().spawn(async move {
+            let mut full = decoder::decode_file_full(&path_for_worker).ok()?;
+            for _ in 0..turns {
+                full = full.rotated(Rotation::Cw90);
+            }
+            let base_rgba = Arc::new(full.to_rgba_image());
+            let preview_base = Self::scaled_editor_preview_base(&base_rgba);
+            let preview =
+                editor::build_editor_preview(&preview_base, &EditAdjustments::default(), 900);
+            Some((base_rgba, preview_base, preview))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                let other_modal_open = app.show_print_dialog
+                    || app.show_export_dialog
+                    || app.show_assoc_dialog
+                    || app.show_rename_dialog
+                    || app.show_trash_confirm
+                    || app.show_whats_new
+                    || app.show_sort_dropdown
+                    || app.context_menu_pos.is_some();
+                let stale = app.editor_session_gen != session_gen
+                    || !app.show_editor_dialog
+                    || app.files.get(app.current_index) != Some(&path)
+                    || app.load_generation != request_load_gen
+                    || other_modal_open;
+                if stale {
+                    if let Some((_, _, preview)) = result {
+                        cx.drop_image(preview, None);
+                    }
+                    if app.editor_session_gen == session_gen
+                        && app.show_editor_dialog
+                        && app.editor_base_rgba.is_none()
+                    {
+                        app.show_editor_dialog = false;
+                        cx.notify();
+                    }
+                    return;
+                }
+                match result {
+                    Some((base_rgba, preview_base, preview)) => {
+                        app.install_editor_source(Some(path), base_rgba, preview_base, preview, cx);
+                        app.clear_toast(cx);
+                    }
+                    None => {
+                        app.show_editor_dialog = false;
+                        let locale = app.locale();
+                        app.show_toast(
+                            locale.pick(
+                                "暂无可编辑的图片",
+                                "暫無可編輯的圖片",
+                                "No image to edit",
+                                "編集できる画像がありません",
+                            ),
+                            true,
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn close_editor_dialog(&mut self, cx: &mut Context<Self>) {
