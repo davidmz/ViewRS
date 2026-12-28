@@ -65,6 +65,7 @@ impl ViewRsApp {
         self.editor_source_path = source_path;
         self.editor_crop_drag = None;
         self.editor_saving = false;
+        self.editor_session_gen = self.editor_session_gen.wrapping_add(1);
         self.show_editor_dialog = true;
         cx.notify();
     }
@@ -74,6 +75,7 @@ impl ViewRsApp {
             return;
         }
         self.show_editor_dialog = false;
+        self.editor_session_gen = self.editor_session_gen.wrapping_add(1);
         self.editor_crop_drag = None;
         if let Some(old) = self.editor_preview.take() {
             cx.drop_image(old, None);
@@ -112,48 +114,63 @@ impl ViewRsApp {
     }
 
     fn copy_edited_to_clipboard(&mut self, cx: &mut Context<Self>) {
-        let Some(base) = self.editor_base_rgba.as_ref() else {
+        let Some(base) = self.editor_base_rgba.clone() else {
             return;
         };
-        let edited = editor::apply_edits(base, &self.editor_edits, true);
-        let img_data = ImageData {
-            width: edited.width() as usize,
-            height: edited.height() as usize,
-            bytes: Cow::Borrowed(edited.as_raw()),
-        };
+        let edits = self.editor_edits;
         let locale = self.locale();
-        match Clipboard::new().and_then(|mut cb| cb.set_image(img_data)) {
-            Ok(()) => {
-                self.show_editor_dialog = false;
-                self.editor_crop_drag = None;
-                if let Some(old) = self.editor_preview.take() {
-                    cx.drop_image(old, None);
+        let session_gen = self.editor_session_gen;
+        let task = cx.background_executor().spawn(async move {
+            let edited = editor::apply_edits(&base, &edits, true);
+            let img_data = ImageData {
+                width: edited.width() as usize,
+                height: edited.height() as usize,
+                bytes: Cow::Borrowed(edited.as_raw()),
+            };
+            Clipboard::new()
+                .and_then(|mut cb| cb.set_image(img_data))
+                .map_err(|err| err.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(()) => {
+                    if !app.show_editor_dialog || app.editor_session_gen != session_gen {
+                        return;
+                    }
+                    app.editor_session_gen = app.editor_session_gen.wrapping_add(1);
+                    app.show_editor_dialog = false;
+                    app.editor_crop_drag = None;
+                    if let Some(old) = app.editor_preview.take() {
+                        cx.drop_image(old, None);
+                    }
+                    app.editor_base_rgba = None;
+                    app.editor_preview_base = None;
+                    app.editor_source_path = None;
+                    app.show_toast(
+                        locale.pick(
+                            "已复制图片",
+                            "已複製圖片",
+                            "Image copied",
+                            "画像をコピーしました",
+                        ),
+                        false,
+                        cx,
+                    );
+                    cx.notify();
                 }
-                self.editor_base_rgba = None;
-                self.editor_preview_base = None;
-                self.editor_source_path = None;
-                self.show_toast(
-                    locale.pick(
-                        "已复制图片",
-                        "已複製圖片",
-                        "Image copied",
-                        "画像をコピーしました",
-                    ),
-                    false,
-                    cx,
-                );
-                cx.notify();
-            }
-            Err(err) => {
-                let msg = match locale {
-                    Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
-                    Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
-                    Locale::EnUs => format!("Clipboard unavailable: {err}"),
-                    Locale::JaJp => format!("クリップボードを利用できません：{err}"),
-                };
-                self.show_toast(msg, true, cx);
-            }
-        }
+                Err(err) => {
+                    let msg = match locale {
+                        Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
+                        Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
+                        Locale::EnUs => format!("Clipboard unavailable: {err}"),
+                        Locale::JaJp => format!("クリップボードを利用できません：{err}"),
+                    };
+                    app.show_toast(msg, true, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn quick_save_edited_png(&mut self, cx: &mut Context<Self>) {

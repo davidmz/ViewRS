@@ -993,6 +993,7 @@ impl EntityInputHandler for ViewRsApp {
         if !self.show_rename_dialog {
             return;
         }
+        let clean: String = new_text.chars().filter(|c| !c.is_control()).collect();
         let replace_range = if let Some(r) = range_utf16 {
             let s = utf16_to_utf8_offset(&self.rename_stem, r.start);
             let e = utf16_to_utf8_offset(&self.rename_stem, r.end);
@@ -1008,15 +1009,15 @@ impl EntityInputHandler for ViewRsApp {
         };
         let start = replace_range.start.min(self.rename_stem.len());
         let end = replace_range.end.min(self.rename_stem.len()).max(start);
-        self.rename_stem.replace_range(start..end, new_text);
-        if new_text.is_empty() {
+        self.rename_stem.replace_range(start..end, &clean);
+        if clean.is_empty() {
             self.rename_marked_range = None;
             self.rename_cursor = start;
         } else {
-            self.rename_marked_range = Some(start..(start + new_text.len()));
+            self.rename_marked_range = Some(start..(start + clean.len()));
             self.rename_cursor = match new_selected_range_utf16 {
-                Some(sel) => start + utf16_to_utf8_offset(new_text, sel.end),
-                None => start + new_text.len(),
+                Some(sel) => start + utf16_to_utf8_offset(&clean, sel.end),
+                None => start + clean.len(),
             };
         }
         self.rename_select_all = false;

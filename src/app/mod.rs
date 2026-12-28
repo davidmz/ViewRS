@@ -24,6 +24,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use arboard::{Clipboard, ImageData};
@@ -45,6 +46,9 @@ use crate::scanner;
 use crate::settings::{self, AppSettings, TransitionMode};
 use crate::updater::{self, UpdateInfo};
 use crate::viewer::Viewport;
+
+/// 打印/导出选择器每页展示的文件数量。
+const PICKER_PAGE_SIZE: usize = 200;
 
 pub struct ViewRsApp {
     focus_handle: FocusHandle,
@@ -110,6 +114,7 @@ pub struct ViewRsApp {
     print_preview_image: Option<Arc<DecodedImage>>,
     print_preview_gen: u64,
     print_show_picker: bool,
+    print_picker_page: usize,
     anim_playing: bool,
     anim_frame_idx: usize,
     anim_generation: u64,
@@ -126,6 +131,7 @@ pub struct ViewRsApp {
     export_preview_image: Option<Arc<DecodedImage>>,
     export_preview_gen: u64,
     export_show_picker: bool,
+    export_picker_page: usize,
     export_submitting: bool,
     export_from_editor: bool,
     show_editor_dialog: bool,
@@ -136,6 +142,7 @@ pub struct ViewRsApp {
     editor_preview: Option<Arc<RenderImage>>,
     editor_crop_drag: Option<CropDragMode>,
     editor_saving: bool,
+    editor_session_gen: u64,
     show_assoc_dialog: bool,
     show_sort_dropdown: bool,
     assoc_loading: bool,
@@ -163,7 +170,9 @@ pub struct ViewRsApp {
     full_res_loading_gen: Option<u64>,
     last_nav_dir: i8,
     last_nav_step_at: Option<Instant>,
+    sort_generation: u64,
     always_on_top: bool,
+    always_on_top_gen: Arc<AtomicU64>,
     wheel_flip_accum: f32,
     context_menu_pos: Option<Point<Pixels>>,
 }
@@ -270,6 +279,7 @@ impl ViewRsApp {
             print_preview_image: None,
             print_preview_gen: 0,
             print_show_picker: false,
+            print_picker_page: 0,
             anim_playing: settings.anim_auto_play,
             anim_frame_idx: 0,
             anim_generation: 0,
@@ -286,6 +296,7 @@ impl ViewRsApp {
             export_preview_image: None,
             export_preview_gen: 0,
             export_show_picker: false,
+            export_picker_page: 0,
             export_submitting: false,
             export_from_editor: false,
             show_editor_dialog: false,
@@ -296,6 +307,7 @@ impl ViewRsApp {
             editor_preview: None,
             editor_crop_drag: None,
             editor_saving: false,
+            editor_session_gen: 0,
             show_assoc_dialog: false,
             show_sort_dropdown: false,
             assoc_loading: false,
@@ -323,7 +335,9 @@ impl ViewRsApp {
             full_res_loading_gen: None,
             last_nav_dir: 1,
             last_nav_step_at: None,
+            sort_generation: 0,
             always_on_top: false,
+            always_on_top_gen: Arc::new(AtomicU64::new(0)),
             wheel_flip_accum: 0.0,
             context_menu_pos: None,
         };
@@ -593,7 +607,7 @@ impl ViewRsApp {
     }
 
     fn start_thumb_watcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.files.len() <= 1 || self.thumbs.loaded_count_for(&self.files) >= self.files.len() {
+        if self.files.len() <= 1 || self.thumb_loader.is_idle() {
             return;
         }
         self.thumb_poll_generation = self.thumb_poll_generation.wrapping_add(1);
@@ -615,8 +629,7 @@ impl ViewRsApp {
                         app.last_thumb_revision = rev;
                         cx.notify();
                     }
-                    let done = app.thumbs.loaded_count_for(&app.files);
-                    done < app.files.len() && !idle
+                    !idle
                 });
                 if !matches!(keep_going, Ok(true)) {
                     break;
@@ -1319,39 +1332,66 @@ impl ViewRsApp {
 
     fn copy_current_to_clipboard(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
-        let Some(image) = self.load_current_full_image() else {
+        let Some(path) = self.files.get(self.current_index).cloned() else {
             return;
         };
-        let rgba = image.to_rgba_image();
-        let bytes = rgba.as_raw();
-        let img_data = ImageData {
-            width: image.width as usize,
-            height: image.height as usize,
-            bytes: Cow::Borrowed(bytes),
+        let turns = self.rotation_turns % 4;
+        let displayed_full = if self.displayed_path.as_deref() == Some(path.as_path()) {
+            self.current_image.clone().filter(|image| !image.is_proxy)
+        } else {
+            None
         };
         let locale = self.locale();
-        match Clipboard::new().and_then(|mut cb| cb.set_image(img_data)) {
-            Ok(()) => self.show_toast(
-                locale.pick(
-                    "已复制图片",
-                    "已複製圖片",
-                    "Image copied",
-                    "画像をコピーしました",
-                ),
-                false,
-                cx,
-            ),
-            Err(err) => {
-                log::warn!("复制图片到剪贴板失败: {err}");
-                let msg = match locale {
-                    Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
-                    Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
-                    Locale::EnUs => format!("Clipboard unavailable: {err}"),
-                    Locale::JaJp => format!("クリップボードを利用できません：{err}"),
+        let task = cx.background_executor().spawn(async move {
+            let image = match displayed_full {
+                Some(image) => image,
+                None => {
+                    let mut full = decoder::decode_file_full(&path).ok()?;
+                    for _ in 0..turns {
+                        full = full.rotated(Rotation::Cw90);
+                    }
+                    Arc::new(full)
+                }
+            };
+            let rgba = image.to_rgba_image();
+            let img_data = ImageData {
+                width: rgba.width() as usize,
+                height: rgba.height() as usize,
+                bytes: Cow::Borrowed(rgba.as_raw()),
+            };
+            Some(Clipboard::new().and_then(|mut cb| cb.set_image(img_data)))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                let Some(result) = result else {
+                    return;
                 };
-                self.show_toast(msg, true, cx);
-            }
-        }
+                match result {
+                    Ok(()) => app.show_toast(
+                        locale.pick(
+                            "已复制图片",
+                            "已複製圖片",
+                            "Image copied",
+                            "画像をコピーしました",
+                        ),
+                        false,
+                        cx,
+                    ),
+                    Err(err) => {
+                        log::warn!("复制图片到剪贴板失败: {err}");
+                        let msg = match locale {
+                            Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
+                            Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
+                            Locale::EnUs => format!("Clipboard unavailable: {err}"),
+                            Locale::JaJp => format!("クリップボードを利用できません：{err}"),
+                        };
+                        app.show_toast(msg, true, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn trigger_directional_preload(&self) {
