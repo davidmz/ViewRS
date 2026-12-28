@@ -11,8 +11,10 @@ use std::process::Command;
 use exif::{Exif, In, Reader, Tag, Value};
 use flate2::read::ZlibDecoder;
 
-/// 解压 PNG `zTXt` / 压缩 `iTXt` 的单块最大字节上限（8 MiB，防压缩炸弹）。
-const MAX_DECOMPRESSED_TEXT_BYTES: u64 = 8 * 1024 * 1024;
+/// 解压 PNG `zTXt` / 压缩 `iTXt` 的累计字节上限（8 MiB，跨所有文本块防压缩炸弹）。
+const MAX_DECOMPRESSED_TEXT_BYTES: usize = 8 * 1024 * 1024;
+/// PNG 文本块最大解析数量，防止海量小文本块拖慢解析。
+const MAX_PNG_TEXT_CHUNKS: usize = 64;
 /// 非 PNG 文件 XMP 扫描时首部读取字节数（256 KiB）。
 const XMP_HEAD_BYTES: usize = 256 * 1024;
 /// 非 PNG 文件 XMP 扫描时尾部读取字节数（256 KiB）。
@@ -301,8 +303,13 @@ pub fn parse_png_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
     }
 
     let mut texts: Vec<(String, String)> = Vec::new();
+    let mut remaining_budget = MAX_DECOMPRESSED_TEXT_BYTES;
+    let mut seen_chunks = 0usize;
     let mut pos = 8usize;
     while pos.saturating_add(12) <= bytes.len() {
+        if seen_chunks >= MAX_PNG_TEXT_CHUNKS || remaining_budget == 0 {
+            break;
+        }
         let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
             as usize;
         let chunk_type = &bytes[pos + 4..pos + 8];
@@ -317,20 +324,27 @@ pub fn parse_png_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
             break;
         }
         let data = &bytes[data_start..data_end];
-        if chunk_type == b"tEXt" {
-            if let Some(pair) = decode_png_text(data) {
-                texts.push(pair);
-            }
+        let pair = if chunk_type == b"tEXt" {
+            seen_chunks += 1;
+            remaining_budget = remaining_budget.saturating_sub(data.len());
+            decode_png_text(data)
         } else if chunk_type == b"zTXt" {
-            if let Some(pair) = decode_png_ztxt(data) {
-                texts.push(pair);
-            }
+            seen_chunks += 1;
+            let (pair, consumed) = decode_png_ztxt(data, remaining_budget);
+            remaining_budget = remaining_budget.saturating_sub(consumed);
+            pair
         } else if chunk_type == b"iTXt" {
-            if let Some(pair) = decode_png_itxt(data) {
-                texts.push(pair);
-            }
+            seen_chunks += 1;
+            let (pair, consumed) = decode_png_itxt(data, remaining_budget);
+            remaining_budget = remaining_budget.saturating_sub(consumed);
+            pair
         } else if chunk_type == b"IEND" {
             break;
+        } else {
+            None
+        };
+        if let Some((keyword, text)) = pair {
+            texts.push((keyword, text));
         }
         pos = next_pos;
     }
@@ -338,14 +352,15 @@ pub fn parse_png_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
     interpret_ai_texts(&texts)
 }
 
-fn inflate_zlib(compressed: &[u8]) -> Option<Vec<u8>> {
+fn inflate_zlib(compressed: &[u8], max_bytes: usize) -> (Vec<u8>, bool) {
+    if max_bytes == 0 {
+        return (Vec::new(), false);
+    }
     let decoder = ZlibDecoder::new(compressed);
     let mut out = Vec::new();
-    decoder
-        .take(MAX_DECOMPRESSED_TEXT_BYTES)
-        .read_to_end(&mut out)
-        .ok()?;
-    Some(out)
+    let mut limited = decoder.take(max_bytes as u64);
+    let ok = limited.read_to_end(&mut out).is_ok();
+    (out, ok)
 }
 
 fn decode_png_text(data: &[u8]) -> Option<(String, String)> {
@@ -355,47 +370,81 @@ fn decode_png_text(data: &[u8]) -> Option<(String, String)> {
     (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text))
 }
 
-fn decode_png_ztxt(data: &[u8]) -> Option<(String, String)> {
-    let nul = data.iter().position(|&b| b == 0)?;
+fn decode_png_ztxt(data: &[u8], max_bytes: usize) -> (Option<(String, String)>, usize) {
+    let Some(nul) = data.iter().position(|&b| b == 0) else {
+        return (None, 0);
+    };
     let keyword = String::from_utf8_lossy(&data[..nul]).into_owned();
     // compression_method (1B) + zlib stream
-    let rest = data.get(nul + 1..)?;
-    let compression_method = *rest.first()?;
+    let Some(rest) = data.get(nul + 1..) else {
+        return (None, 0);
+    };
+    let Some(&compression_method) = rest.first() else {
+        return (None, 0);
+    };
     if compression_method != 0 {
-        return None;
+        return (None, 0);
     }
-    let inflated = inflate_zlib(rest.get(1..)?)?;
+    let Some(compressed) = rest.get(1..) else {
+        return (None, 0);
+    };
+    let (inflated, ok) = inflate_zlib(compressed, max_bytes);
+    let consumed = inflated.len();
+    if !ok {
+        return (None, consumed);
+    }
     let text = String::from_utf8_lossy(&inflated).trim().to_owned();
-    (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text))
+    let pair = (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text));
+    (pair, consumed)
 }
 
-fn decode_png_itxt(data: &[u8]) -> Option<(String, String)> {
-    let kw_end = data.iter().position(|&b| b == 0)?;
+fn decode_png_itxt(data: &[u8], max_bytes: usize) -> (Option<(String, String)>, usize) {
+    let Some(kw_end) = data.iter().position(|&b| b == 0) else {
+        return (None, 0);
+    };
     let keyword = String::from_utf8_lossy(&data[..kw_end]).into_owned();
     // compression_flag (1B) + compression_method (1B)
-    let rest = data.get(kw_end + 1..)?;
+    let Some(rest) = data.get(kw_end + 1..) else {
+        return (None, 0);
+    };
     if rest.len() < 2 {
-        return None;
+        return (None, 0);
     }
     let compression_flag = rest[0];
     let compression_method = rest[1];
-    let after_flags = rest.get(2..)?;
+    let Some(after_flags) = rest.get(2..) else {
+        return (None, 0);
+    };
     // language_tag\0translated_keyword\0text
-    let lang_end = after_flags.iter().position(|&b| b == 0)?;
-    let after_lang = after_flags.get(lang_end + 1..)?;
-    let trans_end = after_lang.iter().position(|&b| b == 0)?;
-    let text_bytes = after_lang.get(trans_end + 1..)?;
+    let Some(lang_end) = after_flags.iter().position(|&b| b == 0) else {
+        return (None, 0);
+    };
+    let Some(after_lang) = after_flags.get(lang_end + 1..) else {
+        return (None, 0);
+    };
+    let Some(trans_end) = after_lang.iter().position(|&b| b == 0) else {
+        return (None, 0);
+    };
+    let Some(text_bytes) = after_lang.get(trans_end + 1..) else {
+        return (None, 0);
+    };
     let owned;
-    let decoded_slice = if compression_flag == 1 && compression_method == 0 {
-        owned = inflate_zlib(text_bytes)?;
-        owned.as_slice()
+    let (decoded_slice, consumed) = if compression_flag == 1 && compression_method == 0 {
+        let (inflated, ok) = inflate_zlib(text_bytes, max_bytes);
+        let len = inflated.len();
+        if !ok {
+            return (None, len);
+        }
+        owned = inflated;
+        (owned.as_slice(), len)
     } else if compression_flag == 0 {
-        text_bytes
+        (text_bytes, text_bytes.len())
     } else {
-        return None;
+        return (None, 0);
     };
     let text = String::from_utf8_lossy(decoded_slice).trim().to_owned();
-    (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text))
+    let pair = (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text));
+    (pair, consumed)
 }
 
 /// 从 EXIF `UserComment` / `ImageDescription` 提取 AI 绘图元数据（覆盖 JPEG / WebP / PNG `eXIf` / TIFF）。
@@ -1009,6 +1058,48 @@ mod tests {
         let itxt_png = make_png_with_text(b"iTXt", &itxt_payload);
         let ai2 = parse_png_ai_metadata(&itxt_png).expect("parse compressed iTXt");
         assert_eq!(ai2.prompt.as_deref(), Some("cyberpunk street"));
+    }
+
+    #[test]
+    fn png_text_chunk_cap_stops_parsing_cleanly() {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        let text = b"alpine lake\nNegative prompt: blur\nSteps: 20, Sampler: Euler, Seed: 7";
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(text).expect("zlib write");
+        let compressed = enc.finish().expect("zlib finish");
+        let mut ztxt_payload = b"parameters\0\0".to_vec();
+        ztxt_payload.extend_from_slice(&compressed);
+
+        let build = |filler_count: usize, final_type: &[u8; 4], final_data: &[u8]| {
+            let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+            for _ in 0..filler_count {
+                let filler = b"Note\0filler";
+                out.extend_from_slice(&(filler.len() as u32).to_be_bytes());
+                out.extend_from_slice(b"tEXt");
+                out.extend_from_slice(filler);
+                out.extend_from_slice(&0u32.to_be_bytes());
+            }
+            out.extend_from_slice(&(final_data.len() as u32).to_be_bytes());
+            out.extend_from_slice(final_type);
+            out.extend_from_slice(final_data);
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(b"IEND");
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out
+        };
+
+        // 第 64 个文本块（索引 63）仍在上限内，应被解析。
+        let within_cap = build(MAX_PNG_TEXT_CHUNKS - 1, b"zTXt", &ztxt_payload);
+        let ai = parse_png_ai_metadata(&within_cap).expect("parse metadata at chunk cap");
+        assert_eq!(ai.prompt.as_deref(), Some("alpine lake"));
+
+        // 超过 64 个文本块后停止解析：第 65 个块即使含有效元数据也被忽略。
+        let over_cap = build(MAX_PNG_TEXT_CHUNKS, b"zTXt", &ztxt_payload);
+        assert!(parse_png_ai_metadata(&over_cap).is_none());
     }
 
     #[test]

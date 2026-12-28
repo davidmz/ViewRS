@@ -140,10 +140,23 @@ impl UpdateInfo {
     }
 }
 
+/// 判断字符串是否可作为单个 URL 路径片段安全拼接（拒绝路径穿越与保留字符）。
+fn is_safe_url_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && !seg.contains("..")
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
+}
+
 /// 校验更新链接必须为 `https://` 且命中受信任主机白名单（防止恶意重定向或伪造镜像）。
 #[must_use]
 pub fn is_trusted_update_url(url: &str) -> bool {
     if url.is_empty() || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return false;
+    }
+    // 拒绝任何路径穿越片段（`/../`、`/..`、`\..` 等），即使主机在白名单内。
+    if url.contains("/..") || url.contains("\\..") {
         return false;
     }
     let Some(rest) = url.strip_prefix("https://") else {
@@ -246,6 +259,9 @@ pub fn parse_mirror_latest_json(json_text: &str) -> Option<UpdateInfo> {
         return None;
     };
     let tag_name = get_str(&map, "tag_name")?.trim().to_owned();
+    if !is_safe_url_segment(&tag_name) {
+        return None;
+    }
     SemVer::parse(&tag_name)?;
     let version = tag_name
         .strip_prefix('v')
@@ -482,7 +498,7 @@ pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
         .split(['?', '#', '/'])
         .next()?
         .trim();
-    (!raw.is_empty()).then(|| raw.to_owned())
+    is_safe_url_segment(raw).then(|| raw.to_owned())
 }
 
 /// 在 GitHub API 限流时按仓库标准命名规则构造对应平台安装包与 `.sha256` 校验链接。
@@ -524,6 +540,9 @@ pub fn parse_latest_release(json_text: &str) -> Option<UpdateInfo> {
         return None;
     };
     let tag_name = get_str(&map, "tag_name")?.trim().to_owned();
+    if !is_safe_url_segment(&tag_name) {
+        return None;
+    }
     let version = tag_name
         .strip_prefix('v')
         .or_else(|| tag_name.strip_prefix('V'))
@@ -551,7 +570,7 @@ pub fn parse_latest_release(json_text: &str) -> Option<UpdateInfo> {
             ) else {
                 continue;
             };
-            if url.starts_with("https://") && !name.is_empty() {
+            if url.starts_with("https://") && is_safe_url_segment(name) {
                 assets.push(UpdateAsset {
                     name: name.to_owned(),
                     download_url: url.to_owned(),
@@ -609,6 +628,13 @@ pub fn download_and_verify_update(
         .sha256_asset
         .as_ref()
         .ok_or_else(|| "缺少 SHA-256 校验文件，已取消自动安装".to_owned())?;
+
+    if !is_safe_url_segment(&info.tag_name)
+        || !is_safe_url_segment(&installer.name)
+        || !is_safe_url_segment(&sha_asset.name)
+    {
+        return Err("更新元数据包含不安全的路径片段，已拒绝下载".to_owned());
+    }
 
     if !is_trusted_update_url(&installer.download_url)
         || !is_trusted_update_url(&sha_asset.download_url)
@@ -1546,6 +1572,37 @@ mod tests {
         assert!(!is_trusted_update_url(
             "https://github.com:99999/payload.exe"
         ));
+    }
+
+    #[test]
+    fn rejects_path_traversal_in_tag_and_asset_segments() {
+        let evil = "v9.9.9+../../../../attacker/repo/releases/download/v1/x";
+        assert!(!is_safe_url_segment(evil));
+        assert!(!is_safe_url_segment(".."));
+        assert!(!is_safe_url_segment("v1.0.0/../../x"));
+        assert!(!is_safe_url_segment("v1.0.0\\..\\x"));
+        assert!(!is_safe_url_segment("v1?x"));
+        assert!(!is_safe_url_segment("v1#x"));
+        assert!(!is_safe_url_segment("v1%2e"));
+        assert!(!is_safe_url_segment("v1 x"));
+        assert!(!is_safe_url_segment(""));
+        assert!(is_safe_url_segment("v0.2.36+build.1"));
+        assert!(is_safe_url_segment("ViewRS-v0.2.36-windows-x64-setup.exe"));
+
+        let evil_url =
+            format!("https://github.com/pandaJS404/ViewRS/releases/download/{evil}/ViewRS.exe");
+        assert!(!is_trusted_update_url(&evil_url));
+        assert!(!is_trusted_update_url(
+            "https://github.com/pandaJS404/ViewRS/\\..\\evil"
+        ));
+
+        let mirror_json = format!(r#"{{"tag_name":"{evil}","notes":"x"}}"#);
+        assert!(parse_mirror_latest_json(&mirror_json).is_none());
+        let release_json = format!(r#"{{"tag_name":"{evil}"}}"#);
+        assert!(parse_latest_release(&release_json).is_none());
+
+        let tag_url = format!("https://github.com/pandaJS404/ViewRS/releases/tag/{evil}");
+        assert!(extract_tag_from_release_url(&tag_url).is_none());
     }
 
     #[test]
