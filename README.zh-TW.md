@@ -103,7 +103,7 @@
 - **仿 macOS 彈性縮圖列**：可自訂顯示數量（`5 / 7 / 9 / 11 / 15` 張），採用無邊框懸浮軌道與臨界阻尼彈簧滑動動畫，快翻時以 0ms 縮圖佔位。
 - **雙擊檔名重新命名 & 刪除二次確認**：雙擊左上角檔名即可重新命名（支援中文輸入法、鎖定原副檔名）；按 `Delete` 或回收筒按鈕會先跳出二次確認視窗。
 - **輕量裁切編輯（`Ctrl+E`）& 批次轉檔（`Ctrl+S`）**：支援視覺化拖曳裁切、一鍵「複製」與直接「儲存」至目前路徑，可在設定中決定是否覆蓋原圖。
-- **EXIF / GPS / AI 中繼資料（`I`）& 批次列印（`Ctrl+P`）**：按需延遲載入；自動/手動檢查更新優先透過 Cloudflare 邊緣快取源（`dl.942159879.xyz`）並自動回退 GitHub Releases，內建即時下載進度條、SHA-256 驗證、Windows 靜默升級與升級後更新說明。
+- **EXIF / GPS / AI 中繼資料（`I`）& 批次列印（`Ctrl+P`）**：按需延遲載入；自動/手動檢查更新優先直連 GitHub Releases，不可達時自動回退至 Cloudflare 邊緣快取源（`dl.942159879.xyz`），內建即時下載進度條、SHA-256 驗證、Windows 靜默升級與升級後更新說明。
 
 > [!TIP]
 > 介面已內建 **简体中文 / 繁體中文 / English / 日本語** 4 語言即時切換，預設自動跟隨系統語言，亦可於「設定 → 外觀與顯示 → 語言」手動切換。
@@ -151,3 +151,9 @@ cargo build --release --features avif
 - [更新日誌](CHANGELOG.md) · [測試指南](TESTING.md) · [貢獻指南](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [行為準則](CODE_OF_CONDUCT.md) · [第三方聲明](THIRD_PARTY_NOTICES.md)
 - 如果 ViewRS 對你有幫助，歡迎在 [愛發電（Afdian）](https://afdian.com/a/viewRS) 支持持續維護。
 - 原創原始碼採用 **MIT License**，詳見 [`LICENSE`](LICENSE)。
+
+## 程式碼簽章政策（Code Signing Policy）
+
+- Free code signing on Windows provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+- **建置與核准角色**：僅專案維護者（`pandaJS404`）有權觸發建置與核准簽章要求；所有 Windows 發行檔案皆由 GitHub Actions 直接從本公開儲存庫原始碼建置。
+- **隱私權聲明**：ViewRS 完全於本機離線運作，不會將任何使用者圖片或個人資料傳送給第三方。僅在檢查更新時連線至 GitHub Releases / 備援更新鏡像。

@@ -167,7 +167,7 @@ impl ImageMetadata {
             if tail.is_none() {
                 // 文件 ≤ 512 KiB，已完整读入 `head`。
                 self.ai = parse_png_ai_metadata(&head);
-            } else if let Some(png_bytes) = read_file_prefix(path, MAX_PNG_METADATA_BYTES) {
+            } else if let Ok(png_bytes) = read_file_prefix(path, MAX_PNG_METADATA_BYTES as u64) {
                 self.ai = parse_png_ai_metadata(&png_bytes);
             }
         }
@@ -542,15 +542,6 @@ fn read_head_tail(path: &Path) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     Some((head, Some(tail)))
 }
 
-/// 读取文件开头至多 `max_bytes` 字节。
-fn read_file_prefix(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
-    let mut limited = file.take(max_bytes as u64);
-    let mut out = Vec::new();
-    limited.read_to_end(&mut out).ok()?;
-    Some(out)
-}
-
 fn parse_xmp_slice(bytes: &[u8]) -> Option<AiMetadata> {
     let text = String::from_utf8_lossy(bytes);
     let desc_start = text.find("<dc:description>")?;
@@ -918,8 +909,27 @@ fn extract_json_scalar(json: &str, key: &str) -> Option<String> {
     (!token.is_empty()).then(|| token.to_owned())
 }
 
+fn read_file_prefix(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let cap = file
+        .metadata()
+        .map(|m| m.len().min(max_bytes) as usize)
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(cap);
+    file.take(max_bytes).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
 fn read_exif(path: &Path) -> Option<Exif> {
+    // 超过 64 MiB 的超大文件（尤其是百兆/GB 级 TIFF，kamadak-exif 会对 TIFF 执行 read_to_end）
+    // 改为仅读取前 2 MiB 头部解析 EXIF，避免打开信息面板时瞬间吃爆数 GB 内存。
     let file = File::open(path).ok()?;
+    let file_len = file.metadata().ok().map_or(0, |m| m.len());
+    if file_len > 64 * 1024 * 1024 {
+        let prefix = read_file_prefix(path, 2 * 1024 * 1024).ok()?;
+        let mut cursor = std::io::Cursor::new(prefix);
+        return Reader::new().read_from_container(&mut cursor).ok();
+    }
     let mut reader = BufReader::new(file);
     Reader::new().read_from_container(&mut reader).ok()
 }

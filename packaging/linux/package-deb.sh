@@ -27,7 +27,7 @@ cp "${BIN}" "${PKG_DIR}/usr/bin/viewrs"
 chmod 755 "${PKG_DIR}/usr/bin/viewrs"
 
 cp "assets/icon.png" "${PKG_DIR}/usr/share/icons/hicolor/512x512/apps/viewrs.png"
-cp LICENSE THIRD_PARTY_NOTICES.md README.md README.en.md "${PKG_DIR}/usr/share/doc/viewrs/"
+cp LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md README.md README.en.md README.zh-TW.md README.ja.md "${PKG_DIR}/usr/share/doc/viewrs/"
 
 cat > "${PKG_DIR}/usr/share/applications/viewrs.desktop" <<EOF
 [Desktop Entry]
@@ -38,7 +38,7 @@ Icon=viewrs
 Terminal=false
 Type=Application
 Categories=Graphics;Viewer;Photography;
-MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/tiff;image/x-icon;image/x-tga;image/x-portable-anymap;
+MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/tiff;image/x-icon;image/x-tga;image/x-portable-anymap;image/svg+xml;image/jxl;
 EOF
 
 cat > "${PKG_DIR}/DEBIAN/control" <<EOF

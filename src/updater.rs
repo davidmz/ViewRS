@@ -1,7 +1,7 @@
 //! 内置自动更新检查与 Windows 一键静默升级模块（零新增 Cargo 依赖）。
 //!
-//! - 通过系统自带 `curl`（原生 TLS、零 shell 字符串拼接）优先请求 Cloudflare 边缘缓存更新源，
-//!   不可达或解析失败时自动回退至 GitHub Releases（重定向探测 + API / `CHANGELOG.md`）。
+//! - 通过系统自带 `curl`（原生 TLS、零 shell 字符串拼接）优先请求 GitHub Releases，
+//!   不可达或超时时自动回退至 Cloudflare 边缘缓存更新源（节省免费额度）。
 //! - 内置纯 Rust FIPS 180-4 SHA-256 实现，升级包在启动前强制校验 `.sha256`。
 //! - Windows 安装版通过 Inno Setup `/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /NORESTART /CURRENTUSER /AUTOUPDATE`
 //!   实现覆盖升级并自动重启；macOS / Linux 校验或引导打开对应 Release 下载页面。
@@ -134,9 +134,15 @@ pub struct UpdateInfo {
 
 impl UpdateInfo {
     /// 当前平台是否支持一键下载校验并静默升级。
+    ///
+    /// Windows 上仅对 Inno Setup 安装版（同目录含 `unins000.exe`）启用静默覆盖升级，
+    /// 避免绿色便携版误触发 `setup.exe` 装到默认目录形成双份安装。
     #[must_use]
     pub fn can_auto_upgrade(&self) -> bool {
-        cfg!(target_os = "windows") && self.installer_asset.is_some() && self.sha256_asset.is_some()
+        cfg!(target_os = "windows")
+            && is_windows_installed_copy()
+            && self.installer_asset.is_some()
+            && self.sha256_asset.is_some()
     }
 }
 
@@ -147,6 +153,51 @@ fn is_safe_url_segment(seg: &str) -> bool {
         && seg
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
+}
+
+/// 判断给定目录是否为 Inno Setup 安装目录（检查是否存在 `unins000.exe`）。
+#[must_use]
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn dir_has_inno_uninstaller(dir: &Path) -> bool {
+    dir.join("unins000.exe").is_file()
+}
+
+/// 返回当前运行程序的 Inno Setup 安装目录；绿色便携版或非 Windows 返回 `None`。
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn windows_installed_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.to_path_buf();
+    dir_has_inno_uninstaller(&dir).then_some(dir)
+}
+
+#[cfg(not(target_os = "windows"))]
+#[must_use]
+pub fn windows_installed_dir() -> Option<PathBuf> {
+    None
+}
+
+/// 当前运行实例是否为 Windows 安装版（而非绿色便携版）。
+#[must_use]
+pub fn is_windows_installed_copy() -> bool {
+    windows_installed_dir().is_some()
+}
+
+/// 构造 Inno Setup 静默覆盖升级参数（有明确安装目录时附加 `/DIR=...`，防止偏离原目录）。
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn build_inno_silent_args(install_dir: Option<&Path>) -> Vec<String> {
+    let mut args = vec![
+        "/VERYSILENT".to_owned(),
+        "/SUPPRESSMSGBOXES".to_owned(),
+        "/CLOSEAPPLICATIONS".to_owned(),
+        "/NORESTART".to_owned(),
+        "/CURRENTUSER".to_owned(),
+        "/AUTOUPDATE".to_owned(),
+    ];
+    if let Some(dir) = install_dir {
+        args.push(format!("/DIR={}", dir.display()));
+    }
+    args
 }
 
 /// 校验更新链接必须为 `https://` 且命中受信任主机白名单（防止恶意重定向或伪造镜像）。
@@ -188,9 +239,9 @@ pub fn is_trusted_update_url(url: &str) -> bool {
 
 /// 检查是否存在比 `CURRENT_VERSION` 更高的正式版本。
 ///
-/// 策略：
-/// 1. 优先请求 Cloudflare 边缘缓存源（`dl.942159879.xyz/latest.json`，5 分钟缓存，国内高速无 API 限流）；
-/// 2. 失败时自动回退到 GitHub Releases 重定向探测 + REST API / `CHANGELOG.md`。
+/// 策略（节省 Cloudflare 免费额度）：
+/// 1. 优先请求 GitHub Releases（短超时重定向探测 + REST API / `CHANGELOG.md`）；
+/// 2. 仅当 GitHub 不可达、超时或解析失败时，自动回退到 Cloudflare 边缘缓存源（`dl.942159879.xyz/latest.json`）。
 pub fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
     let current = SemVer::parse(CURRENT_VERSION).unwrap_or(SemVer {
         major: 0,
@@ -198,57 +249,50 @@ pub fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
         patch: 0,
     });
 
-    let mut mirror_confirmed_uptodate = false;
-    if let Ok(body) = curl_get_text(CF_LATEST_JSON)
-        && let Some(cf_info) = parse_mirror_latest_json(&body)
-        && let Some(remote) = SemVer::parse(&cf_info.tag_name)
+    if let Ok(primary) = check_latest_via_web_redirect()
+        && let Some(remote) = SemVer::parse(&primary.tag_name)
     {
-        if remote > current {
-            return Ok(Some(cf_info));
+        if remote <= current {
+            return Ok(None);
         }
-        mirror_confirmed_uptodate = true;
+        if let Some(api_info) = curl_get_text(LATEST_RELEASE_API)
+            .ok()
+            .and_then(|body| parse_latest_release(&body))
+            && api_info.tag_name == primary.tag_name
+        {
+            return Ok(Some(api_info));
+        }
+        let mut primary = primary;
+        let raw_changelog_url = format!(
+            "https://raw.githubusercontent.com/{GITHUB_REPO}/{}/CHANGELOG.md",
+            primary.tag_name
+        );
+        if let Ok(md) = curl_get_text(&raw_changelog_url)
+            && let Some(section) = extract_changelog_section(&md, &primary.tag_name)
+        {
+            primary.notes = section;
+        }
+        return Ok(Some(primary));
     }
 
-    let fallback = match check_latest_via_web_redirect() {
-        Ok(info) => info,
-        Err(redirect_err) => {
-            // 网页重定向探测失败时仍尝试 GitHub Release API，避免单点失败直接放弃检查。
-            let api_info = curl_get_text(LATEST_RELEASE_API)
-                .ok()
-                .and_then(|body| parse_latest_release(&body));
-            return match api_info {
-                Some(info) => Ok(SemVer::parse(&info.tag_name)
-                    .is_some_and(|remote| remote > current)
-                    .then_some(info)),
-                None if mirror_confirmed_uptodate => Ok(None),
-                None => Err(redirect_err),
-            };
-        }
-    };
-    let Some(remote) = SemVer::parse(&fallback.tag_name) else {
-        return Ok(None);
-    };
-    if remote <= current {
-        return Ok(None);
-    }
+    // 网页重定向探测失败时仍尝试 GitHub Release API，避免单点失败直接放弃检查；
+    // 仅当 tag 可解析为合法 SemVer 时才采信，否则继续回退到 Cloudflare 镜像。
     if let Some(api_info) = curl_get_text(LATEST_RELEASE_API)
         .ok()
         .and_then(|body| parse_latest_release(&body))
-        && api_info.tag_name == fallback.tag_name
+        && let Some(remote) = SemVer::parse(&api_info.tag_name)
     {
-        return Ok(Some(api_info));
+        return Ok((remote > current).then_some(api_info));
     }
-    let mut fallback = fallback;
-    let raw_changelog_url = format!(
-        "https://raw.githubusercontent.com/{GITHUB_REPO}/{}/CHANGELOG.md",
-        fallback.tag_name
-    );
-    if let Ok(md) = curl_get_text(&raw_changelog_url)
-        && let Some(section) = extract_changelog_section(&md, &fallback.tag_name)
-    {
-        fallback.notes = section;
-    }
-    Ok(Some(fallback))
+
+    let body = curl_get_text(CF_LATEST_JSON)?;
+    let Some(cf_info) = parse_mirror_latest_json(&body) else {
+        return Err("检查更新失败：未能解析更新信息".to_owned());
+    };
+    let Some(remote) = SemVer::parse(&cf_info.tag_name) else {
+        return Ok(None);
+    };
+    Ok((remote > current).then_some(cf_info))
 }
 
 /// 解析 Cloudflare 镜像 `latest.json` 并构造当前平台附件直链。
@@ -651,29 +695,37 @@ pub fn download_and_verify_update(
     let dest_path = dest_dir.join(safe_name);
     let _ = fs::remove_file(&dest_path);
 
-    let github_sha_fallback = format!(
+    let github_sha_url = format!(
         "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
         info.tag_name, sha_asset.name
     );
-    let github_installer_fallback = format!(
+    let github_installer_url = format!(
         "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
+        info.tag_name, installer.name
+    );
+    let cf_installer_fallback = format!(
+        "{CF_MIRROR_BASE}/releases/{}/{}",
         info.tag_name, installer.name
     );
 
     // 校验文件必须直接取自 GitHub Releases，避免第三方镜像同时伪造安装包与 `.sha256`。
-    let sha_text = curl_get_text(&github_sha_fallback)?;
+    let sha_text = curl_get_text(&github_sha_url)?;
     let expected_hash =
         parse_sha256_text(&sha_text).ok_or_else(|| "SHA-256 校验文件格式无效".to_owned())?;
 
-    let mut download_url = installer.download_url.as_str();
+    let mut download_url = if is_trusted_update_url(&github_installer_url) {
+        github_installer_url.as_str()
+    } else {
+        installer.download_url.as_str()
+    };
     if let Some(total) = curl_content_length(download_url) {
         progress.total_bytes.store(total, Ordering::Relaxed);
     }
 
     progress.stage.store(1, Ordering::Relaxed);
     if let Err(err) = curl_download_file(download_url, &dest_path, progress) {
-        if download_url != github_installer_fallback {
-            download_url = &github_installer_fallback;
+        if download_url != cf_installer_fallback {
+            download_url = cf_installer_fallback.as_str();
             progress.downloaded_bytes.store(0, Ordering::Relaxed);
             if let Some(total) = curl_content_length(download_url) {
                 progress.total_bytes.store(total, Ordering::Relaxed);
@@ -732,15 +784,10 @@ fn ensure_regular_download_file(path: &Path) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 pub fn launch_windows_silent_installer(installer_path: &Path) -> Result<(), String> {
     ensure_regular_download_file(installer_path)?;
+    let install_dir = windows_installed_dir();
+    let args = build_inno_silent_args(install_dir.as_deref());
     Command::new(installer_path)
-        .args([
-            "/VERYSILENT",
-            "/SUPPRESSMSGBOXES",
-            "/CLOSEAPPLICATIONS",
-            "/NORESTART",
-            "/CURRENTUSER",
-            "/AUTOUPDATE",
-        ])
+        .args(args)
         .spawn()
         .map(|_| ())
         .map_err(|err| format!("启动静默安装程序失败：{err}"))
@@ -818,8 +865,10 @@ fn curl_effective_url(url: &str) -> Result<String, String> {
         .args(CURL_HTTPS_ONLY_ARGS)
         .args([
             "-fsSL",
+            "--connect-timeout",
+            "4",
             "--max-time",
-            "12",
+            "8",
             "-o",
             null_sink,
             "-w",
@@ -1456,8 +1505,39 @@ mod tests {
         let info = parse_latest_release(sample).expect("parse release json");
         assert_eq!(info.version, "0.2.15");
         assert!(info.notes.contains("\"Safe\""));
-        assert!(info.installer_asset.is_some());
-        assert!(info.sha256_asset.is_some());
+        let expected_installer = if cfg!(target_os = "windows") {
+            "ViewRS-v0.2.15-windows-x64-setup.exe"
+        } else if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
+            "ViewRS-v0.2.15-macos-arm64.dmg"
+        } else if cfg!(target_os = "macos") {
+            "ViewRS-v0.2.15-macos-x64.dmg"
+        } else {
+            "ViewRS-v0.2.15-linux-x64.deb"
+        };
+        let installer = info.installer_asset.expect("installer");
+        assert_eq!(installer.name, expected_installer);
+        let sha = info.sha256_asset.expect("sha256");
+        assert_eq!(sha.name, format!("{expected_installer}.sha256"));
+    }
+
+    #[test]
+    fn download_and_verify_update_rejects_unsafe_metadata_and_untrusted_urls() {
+        let progress = DownloadProgress::default();
+
+        let mut bad_tag = build_fallback_update_info("v0.2.36", RELEASES_PAGE);
+        bad_tag.tag_name = "v0.2.36+../../evil".to_owned();
+        let err = download_and_verify_update(&bad_tag, &progress).expect_err("reject unsafe tag");
+        assert!(err.contains("不安全"));
+
+        let mut bad_url = build_fallback_update_info("v0.2.36", RELEASES_PAGE);
+        bad_url
+            .sha256_asset
+            .as_mut()
+            .expect("sha asset")
+            .download_url = "http://dl.942159879.xyz/releases/v0.2.36/checksum.sha256".to_owned();
+        let err =
+            download_and_verify_update(&bad_url, &progress).expect_err("reject untrusted url");
+        assert!(err.contains("受信任"));
     }
 
     #[test]
@@ -1507,6 +1587,24 @@ mod tests {
         assert!(is_check_due(Some(now - AUTO_CHECK_INTERVAL_SECS), now));
         // 时钟回拨时允许重新检查，防止永久卡死
         assert!(is_check_due(Some(now + 3600), now));
+    }
+
+    #[test]
+    fn inno_silent_args_preserve_custom_install_dir() {
+        let dir = Path::new("D:/Apps/ViewRS Portable Test");
+        let args = build_inno_silent_args(Some(dir));
+        assert!(args.iter().any(|a| a == "/AUTOUPDATE"));
+        assert!(args.iter().any(|a| a == &format!("/DIR={}", dir.display())));
+        let args_none = build_inno_silent_args(None);
+        assert!(!args_none.iter().any(|a| a.starts_with("/DIR=")));
+
+        let tmp = std::env::temp_dir().join(format!("viewrs-inno-check-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("create tmp dir");
+        assert!(!dir_has_inno_uninstaller(&tmp));
+        fs::write(tmp.join("unins000.exe"), b"").expect("write dummy uninstaller");
+        assert!(dir_has_inno_uninstaller(&tmp));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

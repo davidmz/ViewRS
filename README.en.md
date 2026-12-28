@@ -128,7 +128,7 @@
 - **2-Pane Cell Group Settings Center (`Ctrl/Cmd+,`)**: Persists preferences locally (`settings.ini`) across Appearance, Browsing & Playback, Default Apps (per-supported-format icon + switch cells with a **24-hour disk cache** and per-user Windows `HKCU` registration), **Shortcuts** (centralized keyboard & mouse gesture reference with platform-native keycaps), and About & Updates. Includes **4-language live UI switching** (System Auto / 简体中文 / 繁體中文 / English / 日本語), **Sort Order** (compact single-column dropdown + `↑ / ↓` toggle for Name / Modified / Created / Size / Extension with instant in-place re-sorting), **Startup Window** mode (Remember / Default / Maximized / Fullscreen with multi-display fallback), **Free Image Drag** toggle, and **Middle Click** action (None / 1:1 Toggle / Close Window).
 - **Compact Context Menu & Native "Open With" (`Alt+E` / `⌥E`)**: Right-click the canvas for 4 top quick-action icon buttons (Copy, Rotate Left, Rotate Right, Fit / 1:1 Toggle) plus Frameless Fit, Fullscreen, Info, Edit, **Open With…** (invokes the OS native app chooser), Convert, Print, Reveal in Explorer/Finder, Rename, Trash, and Settings.
 - **Configurable Spring Filmstrip**: Customizable thumbnail count (`5 / 7 / 9 / 11 / 15`) with a frameless floating track and critically-damped spring motion; uses a 0ms thumbnail placeholder when switching to uncached high-res images.
-- **Auto/Manual Update Checker & Windows Silent Upgrade**: Checks for updates 60 seconds after launch with a 24-hour throttle (configurable in Settings). Prefers the Cloudflare edge-cached mirror (`dl.942159879.xyz`) and falls back automatically to GitHub Releases if unreachable. Displays a live inline download progress bar, enforces trusted HTTPS hosts and **SHA-256** verification before running any binary, performs one-click silent in-place upgrades with automatic relaunch on Windows, and shows a clean post-update changelog on first launch.
+- **Auto/Manual Update Checker & Windows Silent Upgrade**: Checks for updates 60 seconds after launch with a 24-hour throttle (configurable in Settings). Prefers GitHub Releases first and falls back automatically to the Cloudflare edge-cached mirror (`dl.942159879.xyz`) when unreachable. Displays a live inline download progress bar, enforces trusted HTTPS hosts and **SHA-256** verification before running any binary, performs one-click silent in-place upgrades with automatic relaunch on Windows, and shows a clean post-update changelog on first launch.
 - **Auto-Dismissing Toasts**: `2.8s` for info, `4.5s` for errors, click or press `Esc` to dismiss, sanitized single-line truncation.
 - **Complete Shortcut Tooltips**: Every top-bar, window-control, and status-bar icon button includes a descriptive tooltip with shortcut hints.
 
@@ -295,3 +295,9 @@ start explorer.exe
 
 - Original source code is licensed under the **MIT License**. See [`LICENSE`](LICENSE).
 - Upstream dependency licenses and clean-room references are documented in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+## Code Signing Policy
+
+- Free code signing on Windows provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+- **Committers and reviewers**: Only the repository maintainer (`pandaJS404`) has access to trigger builds and approve signing requests. All Windows release binaries are built directly from this public repository via GitHub Actions.
+- **Privacy policy**: ViewRS runs locally and does not transfer any user images or personal data to third parties. Network access occurs only when checking for updates (GitHub Releases / fallback update mirror).

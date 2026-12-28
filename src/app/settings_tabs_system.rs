@@ -984,12 +984,29 @@ impl ViewRsApp {
                     update_card.child(div().text_xs().text_color(rgb(0xe57373)).child(err.clone()));
             }
 
+            let mut footer = div().flex().items_center().gap_3();
+            if cfg!(target_os = "windows") && !can_auto {
+                footer = footer.justify_between().child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.text_muted))
+                        .child(locale.pick(
+                            "便携版请前往下载页下载 .zip 替换更新",
+                            "可攜版請前往下載頁下載 .zip 替換更新",
+                            "Portable build: download the .zip package to update",
+                            "ポータブル版はダウンロードページから .zip を取得して更新してください",
+                        )),
+                );
+            } else {
+                footer = footer.justify_end();
+            }
             update_card = update_card.child(
-                div().flex().items_center().justify_end().child(
+                footer.child(
                     div()
                         .id("settings-update-now-btn")
                         .h(px(30.0))
                         .px_4()
+                        .flex_shrink_0()
                         .rounded_lg()
                         .bg(rgb(palette.accent))
                         .hover(move |s| s.opacity(0.9))

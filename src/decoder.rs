@@ -3,8 +3,8 @@
 //! 默认使用 `image` crate 解码主流光栅格式并自动应用 EXIF 方向校正；
 //! `svg`（`resvg`）与 `jxl`（`jxl-oxide`）通过 Cargo optional feature 独立启用。
 
-use std::fs;
-use std::io::{Cursor, Read};
+use std::fs::{self, File};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,6 +139,10 @@ impl AnimationData {
 pub const DISPLAY_PROXY_MAX_EDGE: u32 = 2048;
 /// GPU 渲染允许的最大纹理边长（对齐 macOS Metal 与 Windows Direct3D 11 的 16384px 上限）。
 pub const MAX_GPU_TEXTURE_EDGE: u32 = 16384;
+/// GPU 显示纹理允许的最大总像素数（3600 万像素 ≈ 单帧 BGRA8 137 MiB）：
+/// 保留 4K/5K/6K/8K（33.2 MP）照片与 16384×617 超长卷轴（10.1 MP）原样锐利，
+/// 同时把 10000×10000 / 43890×38875 等方形超大图放大时的 CPU+GPU 纹理总占用控制在 ~300–350 MiB 以内。
+pub const MAX_GPU_TEXTURE_PIXELS: u64 = 36_000_000;
 
 /// 解码完成且可直接交给 GPUI 使用的单缓冲图片对象（仅常驻单份预乘 BGRA8）。
 #[derive(Clone, Debug)]
@@ -175,32 +179,6 @@ impl DecodedImage {
             orig_width: width,
             orig_height: height,
             is_proxy: false,
-            format_label,
-            animation: None,
-        }
-    }
-
-    /// 构造带显示代理降采样的 `DecodedImage`（原图宽高仍完整保留，使用 SIMD 高速缩放）。
-    #[must_use]
-    pub fn from_rgba_with_proxy(rgba: RgbaImage, format_label: String, max_edge: u32) -> Self {
-        let orig_width = rgba.width();
-        let orig_height = rgba.height();
-        let limit = max_edge.max(1);
-        let longest = orig_width.max(orig_height);
-        if longest <= limit {
-            return Self::from_rgba(rgba, format_label);
-        }
-        let (new_w, new_h) = fit_dimensions(orig_width, orig_height, limit);
-        let resized = simd_resize_rgba(&rgba, new_w, new_h);
-        drop(rgba);
-        let render_image = build_render_image_owned(resized);
-        Self {
-            render_image,
-            width: new_w,
-            height: new_h,
-            orig_width,
-            orig_height,
-            is_proxy: true,
             format_label,
             animation: None,
         }
@@ -356,9 +334,428 @@ fn read_file_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, DecodeError
     Ok(buf)
 }
 
-/// 超过该未压缩 RGB8 估算字节数（512 MiB，约 1.79 亿像素）的 JPEG 走 DCT 缩解，
-/// 避免一次性分配 3–12 GiB 内存导致 `Memory limit exceeded`；日常照片仍走极速 `zune-jpeg`。
-const HUGE_JPEG_DCT_THRESHOLD_BYTES: u64 = 512 * 1024 * 1024;
+/// 超过该未压缩 RGB8 估算字节数（1.25 GiB，约 4.47 亿像素）的 JPEG 在高清放大时走 DCT 缩解，
+/// 避免一次性分配 3–12 GiB 内存导致 `Memory limit exceeded`；日常照片及 20000×12000 等图仍走极速 `zune-jpeg`。
+const HUGE_JPEG_DCT_THRESHOLD_BYTES: u64 = 1280 * 1024 * 1024;
+/// 显示代理（<= 2048px）与缩略图（160px）解码时，超过 48 MiB 未压缩 RGB8（约 16 MP）的顺序 JPEG
+/// 直接走 1/2~1/8 DCT 缩解，避免为一张 2048px 预览先分配 300–950 MiB 原图缓冲造成瞬时峰值飙升。
+const PROXY_JPEG_DCT_THRESHOLD_BYTES: u64 = 48 * 1024 * 1024;
+/// 超过该磁盘体积（64 MiB）的 TIFF 优先尝试零整文件读入的流式未压缩下采样。
+const HUGE_TIFF_STREAM_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// 超过该磁盘体积（256 MiB）的非流式大文件直接拒绝整文件读入，避免吃爆内存。
+const STREAM_READ_FILE_THRESHOLD_BYTES: u64 = 256 * 1024 * 1024;
+
+/// 仅读文件前 64 KiB 头部检测图片总像素数是否超过给定上限（零像素解码分配、不引入 `BufReader<File>` 泛型膨胀）。
+#[must_use]
+pub fn exceeds_background_pixel_budget(path: &Path, max_pixels: u64) -> bool {
+    const HEADER_READ_BYTES: usize = 64 * 1024;
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let mut header = Vec::with_capacity(4096);
+    if file
+        .take(HEADER_READ_BYTES as u64)
+        .read_to_end(&mut header)
+        .is_err()
+        || header.is_empty()
+    {
+        return false;
+    }
+    let Ok(fmt) = image::guess_format(&header) else {
+        return false;
+    };
+    let Ok((w, h)) =
+        image::ImageReader::with_format(Cursor::new(header.as_slice()), fmt).into_dimensions()
+    else {
+        return false;
+    };
+    u64::from(w).saturating_mul(u64::from(h)) > max_pixels
+}
+
+struct UncompressedTiffInfo {
+    width: u32,
+    height: u32,
+    samples_per_pixel: u16,
+    photometric: u16,
+    orientation: u16,
+    rows_per_strip: u32,
+    strip_offsets: Vec<u64>,
+    strip_byte_counts: Vec<u64>,
+}
+
+fn read_tiff_u16(bytes: &[u8], little_endian: bool) -> Option<u16> {
+    let arr: [u8; 2] = bytes.get(0..2)?.try_into().ok()?;
+    Some(if little_endian {
+        u16::from_le_bytes(arr)
+    } else {
+        u16::from_be_bytes(arr)
+    })
+}
+
+fn read_tiff_u32(bytes: &[u8], little_endian: bool) -> Option<u32> {
+    let arr: [u8; 4] = bytes.get(0..4)?.try_into().ok()?;
+    Some(if little_endian {
+        u32::from_le_bytes(arr)
+    } else {
+        u32::from_be_bytes(arr)
+    })
+}
+
+fn read_tiff_u64(bytes: &[u8], little_endian: bool) -> Option<u64> {
+    let arr: [u8; 8] = bytes.get(0..8)?.try_into().ok()?;
+    Some(if little_endian {
+        u64::from_le_bytes(arr)
+    } else {
+        u64::from_be_bytes(arr)
+    })
+}
+
+fn read_tiff_u64_values(
+    file: &mut File,
+    little_endian: bool,
+    big_tiff: bool,
+    field_type: u16,
+    count: u64,
+    inline_bytes: &[u8],
+) -> Option<Vec<u64>> {
+    let elem_size: u64 = match field_type {
+        1 => 1,  // BYTE
+        3 => 2,  // SHORT
+        4 => 4,  // LONG
+        16 => 8, // LONG8 (BigTIFF)
+        _ => return None,
+    };
+    let count_usize = usize::try_from(count).ok()?;
+    if count_usize == 0 || count_usize > 1_048_576 {
+        return None;
+    }
+    let total_bytes = count.checked_mul(elem_size)?;
+    let inline_cap: u64 = if big_tiff { 8 } else { 4 };
+    let buf: Vec<u8> = if total_bytes <= inline_cap {
+        inline_bytes
+            .get(..usize::try_from(total_bytes).ok()?)?
+            .to_vec()
+    } else {
+        let offset = if big_tiff {
+            read_tiff_u64(inline_bytes, little_endian)?
+        } else {
+            u64::from(read_tiff_u32(inline_bytes, little_endian)?)
+        };
+        let total_usize = usize::try_from(total_bytes).ok()?;
+        let mut data = vec![0u8; total_usize];
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        file.read_exact(&mut data).ok()?;
+        data
+    };
+
+    let mut out = Vec::with_capacity(count_usize);
+    let step = usize::try_from(elem_size).ok()?;
+    for chunk in buf.chunks_exact(step) {
+        let val = match field_type {
+            1 => u64::from(chunk[0]),
+            3 => u64::from(read_tiff_u16(chunk, little_endian)?),
+            4 => u64::from(read_tiff_u32(chunk, little_endian)?),
+            16 => read_tiff_u64(chunk, little_endian)?,
+            _ => return None,
+        };
+        out.push(val);
+    }
+    Some(out)
+}
+
+/// 零整文件读入解析 Classic TIFF / BigTIFF 首帧 IFD，仅接受未压缩 8-bit chunky 条带图像。
+fn parse_uncompressed_tiff_header(file: &mut File, file_len: u64) -> Option<UncompressedTiffInfo> {
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut header = [0u8; 16];
+    file.read_exact(&mut header[..8]).ok()?;
+    let little_endian = match &header[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let magic = read_tiff_u16(&header[2..4], little_endian)?;
+    let (big_tiff, ifd_offset) = match magic {
+        42 => (
+            false,
+            u64::from(read_tiff_u32(&header[4..8], little_endian)?),
+        ),
+        43 => {
+            file.read_exact(&mut header[8..16]).ok()?;
+            let offset_size = read_tiff_u16(&header[4..6], little_endian)?;
+            if offset_size != 8 {
+                return None;
+            }
+            (true, read_tiff_u64(&header[8..16], little_endian)?)
+        }
+        _ => return None,
+    };
+
+    if ifd_offset == 0 || ifd_offset >= file_len {
+        return None;
+    }
+    file.seek(SeekFrom::Start(ifd_offset)).ok()?;
+
+    let entry_count: usize = if big_tiff {
+        let mut buf = [0u8; 8];
+        file.read_exact(&mut buf).ok()?;
+        usize::try_from(read_tiff_u64(&buf, little_endian)?).ok()?
+    } else {
+        let mut buf = [0u8; 2];
+        file.read_exact(&mut buf).ok()?;
+        usize::from(read_tiff_u16(&buf, little_endian)?)
+    };
+    if entry_count == 0 || entry_count > 512 {
+        return None;
+    }
+
+    let entry_size = if big_tiff { 20usize } else { 12usize };
+    let mut raw_entries = vec![0u8; entry_count.checked_mul(entry_size)?];
+    file.read_exact(&mut raw_entries).ok()?;
+
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    let mut bits_per_sample: Vec<u64> = Vec::new();
+    let mut compression: u16 = 1;
+    let mut photometric: Option<u16> = None;
+    let mut orientation: u16 = 1;
+    let mut samples_per_pixel: u16 = 1;
+    let mut rows_per_strip: Option<u32> = None;
+    let mut planar_config: u16 = 1;
+    let mut strip_offsets: Vec<u64> = Vec::new();
+    let mut strip_byte_counts: Vec<u64> = Vec::new();
+    let mut is_tiled = false;
+
+    for chunk in raw_entries.chunks_exact(entry_size) {
+        let tag = read_tiff_u16(&chunk[0..2], little_endian)?;
+        let field_type = read_tiff_u16(&chunk[2..4], little_endian)?;
+        let (count, inline) = if big_tiff {
+            (read_tiff_u64(&chunk[4..12], little_endian)?, &chunk[12..20])
+        } else {
+            (
+                u64::from(read_tiff_u32(&chunk[4..8], little_endian)?),
+                &chunk[8..12],
+            )
+        };
+
+        match tag {
+            256 => {
+                let vals =
+                    read_tiff_u64_values(file, little_endian, big_tiff, field_type, count, inline)?;
+                width = u32::try_from(*vals.first()?).ok();
+            }
+            257 => {
+                let vals =
+                    read_tiff_u64_values(file, little_endian, big_tiff, field_type, count, inline)?;
+                height = u32::try_from(*vals.first()?).ok();
+            }
+            258 => {
+                bits_per_sample =
+                    read_tiff_u64_values(file, little_endian, big_tiff, field_type, count, inline)?;
+            }
+            259 => {
+                let vals =
+                    read_tiff_u64_values(file, little_endian, big_tiff, field_type, count, inline)?;
+                compression = u16::try_from(*vals.first()?).ok()?;
+            }
+            262 => {
+                let vals =
+                    read_tiff_u64_values(file, little_endian, big_tiff, field_type, count, inline)?;
+                photometric = u16::try_from(*vals.first()?).ok();
+            }
+            273 => {
+                strip_offsets =
+                    read_tiff_u64_values(file, little_endian, big_tiff, field_type, count, inline)?;
+            }
+            274 => {
+                if let Some(vals) =
+                    read_tiff_u64_values(file, little_endian, big_tiff, field_type, count, inline)
+                    && let Some(&v) = vals.first()
+                    && let Ok(o) = u16::try_from(v)
+                {
+                    orientation = o;
+                }
+            }
+            277 => {
+                let vals =
+                    read_tiff_u64_values(file, little_endian, big_tiff, field_type, count, inline)?;
+                samples_per_pixel = u16::try_from(*vals.first()?).ok()?;
+            }
+            278 => {
+                if let Some(vals) =
+                    read_tiff_u64_values(file, little_endian, big_tiff, field_type, count, inline)
+                    && let Some(&v) = vals.first()
+                {
+                    rows_per_strip = Some(u32::try_from(v).unwrap_or(u32::MAX));
+                }
+            }
+            279 => {
+                strip_byte_counts =
+                    read_tiff_u64_values(file, little_endian, big_tiff, field_type, count, inline)?;
+            }
+            284 => {
+                let vals =
+                    read_tiff_u64_values(file, little_endian, big_tiff, field_type, count, inline)?;
+                planar_config = u16::try_from(*vals.first()?).ok()?;
+            }
+            322 | 323 => {
+                is_tiled = true;
+            }
+            _ => {}
+        }
+    }
+
+    let width = width.filter(|&w| w > 0)?;
+    let height = height.filter(|&h| h > 0)?;
+    let photometric = photometric?;
+    if is_tiled || compression != 1 || planar_config != 1 {
+        return None;
+    }
+    if !matches!(photometric, 0..=2) || !matches!(samples_per_pixel, 1 | 3 | 4) {
+        return None;
+    }
+    if photometric == 2 && samples_per_pixel < 3 {
+        return None;
+    }
+    if bits_per_sample.is_empty()
+        || bits_per_sample.len() < usize::from(samples_per_pixel)
+        || bits_per_sample
+            .iter()
+            .take(usize::from(samples_per_pixel))
+            .any(|&b| b != 8)
+    {
+        return None;
+    }
+    if strip_offsets.is_empty() {
+        return None;
+    }
+    let rows_per_strip = rows_per_strip.unwrap_or(height).max(1);
+    let expected_strips = usize::try_from(height.div_ceil(rows_per_strip)).ok()?;
+    if strip_offsets.len() < expected_strips {
+        return None;
+    }
+    let row_stride = u64::from(width).checked_mul(u64::from(samples_per_pixel))?;
+    // 单行缓冲上限 16 MiB（可覆盖超过 500 万像素宽度的超长卷轴），防止异常畸形头触发过大分配。
+    if row_stride == 0 || row_stride > 16 * 1024 * 1024 {
+        return None;
+    }
+    if !strip_byte_counts.is_empty() && strip_byte_counts.len() < expected_strips {
+        return None;
+    }
+    for (idx, &off) in strip_offsets.iter().take(expected_strips).enumerate() {
+        let strip_rows = u64::from(rows_per_strip).min(
+            u64::from(height)
+                .saturating_sub((idx as u64).saturating_mul(u64::from(rows_per_strip))),
+        );
+        let needed = strip_rows.checked_mul(row_stride)?;
+        let end = off.checked_add(needed)?;
+        if end > file_len {
+            return None;
+        }
+        if let Some(&bc) = strip_byte_counts.get(idx)
+            && bc < needed
+        {
+            return None;
+        }
+    }
+
+    Some(UncompressedTiffInfo {
+        width,
+        height,
+        samples_per_pixel,
+        photometric,
+        orientation,
+        rows_per_strip,
+        strip_offsets,
+        strip_byte_counts,
+    })
+}
+
+/// 零整文件读入地按行跳读并水平区域均值下采样超大未压缩 TIFF（如 132778×5000、1.9 GB 古籍长卷）。
+fn try_decode_huge_uncompressed_tiff(
+    path: &Path,
+    limit: u32,
+    force: bool,
+) -> Option<(RgbImage, u32, u32, u16)> {
+    let mut file = File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if !force && file_len < HUGE_TIFF_STREAM_FILE_BYTES {
+        return None;
+    }
+    let info = parse_uncompressed_tiff_header(&mut file, file_len)?;
+    let (dst_w, dst_h) = fit_display_dimensions(info.width, info.height, limit.max(1));
+    let spp = usize::from(info.samples_per_pixel);
+    let row_stride = usize::try_from(u64::from(info.width).checked_mul(spp as u64)?).ok()?;
+    let mut row_buf = vec![0u8; row_stride];
+    let dst_len = (dst_w as usize)
+        .checked_mul(dst_h as usize)?
+        .checked_mul(3)?;
+    let mut out_rgb = vec![0u8; dst_len];
+
+    let src_w = u64::from(info.width);
+    let src_h = u64::from(info.height);
+    let dw = u64::from(dst_w);
+    let dh = u64::from(dst_h);
+    let rps = u64::from(info.rows_per_strip);
+    let invert_gray = info.photometric == 0;
+
+    for dy in 0..dh {
+        let src_y = ((dy * src_h) + (src_h / (2 * dh))) / dh;
+        let src_y = src_y.min(src_h - 1);
+        let strip_idx = usize::try_from(src_y / rps).ok()?;
+        let row_in_strip = src_y % rps;
+        let strip_off = *info.strip_offsets.get(strip_idx)?;
+        let byte_off = strip_off.checked_add(row_in_strip.checked_mul(row_stride as u64)?)?;
+        if let Some(&bc) = info.strip_byte_counts.get(strip_idx)
+            && row_in_strip
+                .checked_add(1)?
+                .checked_mul(row_stride as u64)?
+                > bc
+        {
+            return None;
+        }
+        file.seek(SeekFrom::Start(byte_off)).ok()?;
+        file.read_exact(&mut row_buf).ok()?;
+
+        let dst_row_base = (dy as usize) * (dst_w as usize) * 3;
+        for dx in 0..dw {
+            let x0 = usize::try_from((dx * src_w) / dw).ok()?;
+            let x1 = usize::try_from((((dx + 1) * src_w) / dw).max((dx * src_w) / dw + 1))
+                .ok()?
+                .min(info.width as usize);
+            let span = (x1 - x0).max(1) as u64;
+            let (r, g, b) = match (info.photometric, spp) {
+                (2, 3) | (2, 4) => {
+                    let mut sr = 0u64;
+                    let mut sg = 0u64;
+                    let mut sb = 0u64;
+                    for sx in x0..x1 {
+                        let base = sx * spp;
+                        sr += u64::from(row_buf[base]);
+                        sg += u64::from(row_buf[base + 1]);
+                        sb += u64::from(row_buf[base + 2]);
+                    }
+                    ((sr / span) as u8, (sg / span) as u8, (sb / span) as u8)
+                }
+                _ => {
+                    let mut sg = 0u64;
+                    for sx in x0..x1 {
+                        let v = row_buf[sx * spp];
+                        sg += u64::from(if invert_gray { 255 - v } else { v });
+                    }
+                    let gray = (sg / span) as u8;
+                    (gray, gray, gray)
+                }
+            };
+            let dst_idx = dst_row_base + (dx as usize) * 3;
+            out_rgb[dst_idx] = r;
+            out_rgb[dst_idx + 1] = g;
+            out_rgb[dst_idx + 2] = b;
+        }
+    }
+
+    let img = RgbImage::from_raw(dst_w, dst_h, out_rgb)?;
+    Some((img, info.width, info.height, info.orientation))
+}
 
 /// 放宽超高分辨率原图（如航拍/地图）的解码内存与尺寸限制，避免默认 512 MiB 上限误报失败。
 fn high_res_decode_limits() -> image::Limits {
@@ -387,16 +784,21 @@ fn try_decode_huge_jpeg_scaled(
     let est_rgb_bytes = u64::from(orig_w)
         .saturating_mul(u64::from(orig_h))
         .saturating_mul(3);
-    if !force && est_rgb_bytes <= HUGE_JPEG_DCT_THRESHOLD_BYTES {
+    let limit = target_max_edge.max(1);
+    let (req_w, req_h) = fit_display_dimensions(orig_w, orig_h, limit);
+    let is_proxy_target = limit <= DISPLAY_PROXY_MAX_EDGE;
+    let is_sequential = orig_info.coding_process != jpeg_decoder::CodingProcess::DctProgressive;
+    // 顺序 JPEG 在满足 2× 以上缩小倍数时，DCT 1/2~1/8 缩解的输出仍 >= 目标尺寸（零画质损失），
+    // 可直接将解码峰值内存压低 4×~64×；渐进 JPEG 则仅在超大原图（> 1.25 GiB）时强制走此路径。
+    let lossless_dct_eligible = is_sequential
+        && est_rgb_bytes > PROXY_JPEG_DCT_THRESHOLD_BYTES
+        && orig_w >= req_w.saturating_mul(2)
+        && orig_h >= req_h.saturating_mul(2)
+        && (is_proxy_target || est_rgb_bytes > 256 * 1024 * 1024);
+    if !force && est_rgb_bytes <= HUGE_JPEG_DCT_THRESHOLD_BYTES && !lossless_dct_eligible {
         return None;
     }
 
-    let limit = target_max_edge.max(1);
-    let (req_w, req_h) = if orig_w.max(orig_h) > limit {
-        fit_dimensions(orig_w, orig_h, limit)
-    } else {
-        (orig_w, orig_h)
-    };
     let req_w_u16 = u16::try_from(req_w.max(1)).unwrap_or(u16::MAX);
     let req_h_u16 = u16::try_from(req_h.max(1)).unwrap_or(u16::MAX);
     let _ = decoder.scale(req_w_u16, req_h_u16);
@@ -441,11 +843,8 @@ fn try_decode_huge_jpeg_scaled(
             }
             let mut out = Vec::with_capacity(expected_px.checked_mul(3)?);
             for cmyk in pixels.as_chunks::<4>().0 {
-                // Adobe CMYK JPEG 约定（与 image crate 一致）
-                let k = u32::from(cmyk[3]);
-                let r = (u32::from(cmyk[0]) * k / 255) as u8;
-                let g = (u32::from(cmyk[1]) * k / 255) as u8;
-                let b = (u32::from(cmyk[2]) * k / 255) as u8;
+                // `jpeg-decoder` 的 `color_convert_line_cmyk/ycck` 已输出标准非反相 CMYK（0=无油墨/白，255=满油墨/黑）。
+                let (r, g, b) = cmyk32_pixel_to_rgb(cmyk[0], cmyk[1], cmyk[2], cmyk[3]);
                 out.extend_from_slice(&[r, g, b]);
             }
             out
@@ -453,6 +852,16 @@ fn try_decode_huge_jpeg_scaled(
     };
 
     RgbImage::from_raw(sw, sh, rgb_buf).map(|img| (img, orig_w, orig_h))
+}
+
+/// 将 `jpeg-decoder` 输出的标准非反相 CMYK8（0=白，255=满油墨）转换为 RGB8。
+#[inline]
+fn cmyk32_pixel_to_rgb(c: u8, m: u8, y: u8, k: u8) -> (u8, u8, u8) {
+    let inv_k = 255 - u32::from(k);
+    let r = ((255 - u32::from(c)) * inv_k / 255) as u8;
+    let g = ((255 - u32::from(m)) * inv_k / 255) as u8;
+    let b = ((255 - u32::from(y)) * inv_k / 255) as u8;
+    (r, g, b)
 }
 
 fn try_decode_ico_embedded_png(raw_bytes: &[u8]) -> Option<DynamicImage> {
@@ -559,6 +968,41 @@ fn decode_raster(
     ext: &str,
     proxy_max_edge: Option<u32>,
 ) -> Result<DecodedImage, DecodeError> {
+    let file_len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let is_tiff_ext = matches!(ext, "tif" | "tiff");
+
+    // 1) 超大未压缩 TIFF（如 1.9 GB、132778×5000 古籍长卷）：
+    // 直接通过 File + Seek 跳行流式下采样，不整文件读入内存，也不受 65536 宽/高上限限制。
+    if is_tiff_ext
+        && let Some(limit) = proxy_max_edge
+        && file_len >= HUGE_TIFF_STREAM_FILE_BYTES
+        && let Some((scaled_rgb, orig_raw_w, orig_raw_h, orientation)) =
+            try_decode_huge_uncompressed_tiff(path, limit, false)
+    {
+        let format_label = if ext == "tif" {
+            "TIF".to_owned()
+        } else {
+            "TIFF".to_owned()
+        };
+        return Ok(finalize_scaled_rgb(
+            scaled_rgb,
+            orig_raw_w,
+            orig_raw_h,
+            limit,
+            orientation,
+            format_label,
+        ));
+    }
+
+    // 2) 其余超巨型文件（>256 MiB 且无法走流式未压缩 TIFF 下采样）：
+    // 禁止一次性 `fs::read` 整文件进内存，避免吃爆数 GB 内存或二次单态化 `ImageReader<BufReader<File>>` 导致体积膨胀。
+    if file_len > STREAM_READ_FILE_THRESHOLD_BYTES {
+        return Err(DecodeError::Io(std::io::Error::other(format!(
+            "文件体积过大（{:.0} MiB），暂不支持整图载入此格式",
+            file_len as f64 / (1024.0 * 1024.0)
+        ))));
+    }
+
     let raw_bytes = read_file_bounded(path, MAX_INPUT_FILE_BYTES)?;
     let guessed = image::guess_format(&raw_bytes).ok();
 
@@ -595,7 +1039,7 @@ fn decode_raster(
         guessed == Some(ImageFormat::Jpeg) || matches!(ext, "jpg" | "jpeg" | "jpe" | "jfif");
     let swaps_dims = matches!(orientation, 5..=8);
 
-    // 超大 JPEG（>512 MiB 未压缩 RGB8，如 29304×40986 = 3.36 GiB）优先走 1/2~1/8 DCT 缩解，
+    // 超大 JPEG（>1.25 GiB 未压缩 RGB8，如 29304×40986 = 3.36 GiB、43890×38875 = 4.77 GiB）优先走 1/2~1/8 DCT 缩解，
     // 峰值内存降低至数十分之一且秒开，同时保留真实原图宽高。
     if is_jpeg
         && let Some(limit) = proxy_max_edge
@@ -648,13 +1092,17 @@ fn decode_raster(
     // 先 SIMD 缩放 U8x3 → 在小尺寸上旋转 EXIF → 单次直转 BGRA8，省掉整帧 RGBA 中间拷贝与预乘除法。
     if let DynamicImage::ImageRgb8(rgb) = decoded {
         let (work_rgb, is_proxy) = match proxy_max_edge {
-            Some(limit) if raw_w.max(raw_h) > limit.max(1) => {
-                let (new_w, new_h) = fit_dimensions(raw_w, raw_h, limit.max(1));
-                let resized = simd_resize_rgb(&rgb, new_w, new_h);
-                drop(rgb);
-                (resized, true)
+            Some(limit) => {
+                let (new_w, new_h) = fit_display_dimensions(raw_w, raw_h, limit.max(1));
+                if new_w < raw_w || new_h < raw_h {
+                    let resized = simd_resize_rgb(&rgb, new_w, new_h);
+                    drop(rgb);
+                    (resized, limit < MAX_GPU_TEXTURE_EDGE)
+                } else {
+                    (rgb, false)
+                }
             }
-            _ => (rgb, false),
+            None => (rgb, false),
         };
         let oriented = apply_exif_orientation_rgb(work_rgb, orientation);
         let (width, height) = (oriented.width(), oriented.height());
@@ -674,13 +1122,17 @@ fn decode_raster(
     // 含透明通道或其余色彩类型：同样先 SIMD 缩放 U8x4，再在小尺寸上应用 EXIF 方向。
     let rgba = decoded.into_rgba8();
     let (work_rgba, is_proxy) = match proxy_max_edge {
-        Some(limit) if raw_w.max(raw_h) > limit.max(1) => {
-            let (new_w, new_h) = fit_dimensions(raw_w, raw_h, limit.max(1));
-            let resized = simd_resize_rgba(&rgba, new_w, new_h);
-            drop(rgba);
-            (resized, true)
+        Some(limit) => {
+            let (new_w, new_h) = fit_display_dimensions(raw_w, raw_h, limit.max(1));
+            if new_w < raw_w || new_h < raw_h {
+                let resized = simd_resize_rgba(&rgba, new_w, new_h);
+                drop(rgba);
+                (resized, limit < MAX_GPU_TEXTURE_EDGE)
+            } else {
+                (rgba, false)
+            }
         }
-        _ => (rgba, false),
+        None => (rgba, false),
     };
     let oriented = apply_exif_orientation_rgba(work_rgba, orientation);
     let (width, height) = (oriented.width(), oriented.height());
@@ -712,9 +1164,9 @@ fn finalize_scaled_rgb(
         (orig_raw_w, orig_raw_h)
     };
     let (sw, sh) = (scaled_rgb.width(), scaled_rgb.height());
-    let work_rgb = if sw.max(sh) > limit.max(1) {
-        let (new_w, new_h) = fit_dimensions(sw, sh, limit.max(1));
-        let resized = simd_resize_rgb(&scaled_rgb, new_w, new_h);
+    let (target_w, target_h) = fit_display_dimensions(sw, sh, limit.max(1));
+    let work_rgb = if target_w < sw || target_h < sh {
+        let resized = simd_resize_rgb(&scaled_rgb, target_w, target_h);
         drop(scaled_rgb);
         resized
     } else {
@@ -834,16 +1286,42 @@ pub fn normalize_frame_delay(delay_ms: u64) -> Duration {
     }
 }
 
-/// 懒加载并全局缓存系统字体库，使 SVG `<text>` 节点可正常渲染中英文字体，且不影响普通图片启动速度。
+/// 判断 SVG 源码是否可能包含文本节点（gzip 压缩的 `.svgz` 保守视为含文本）。
+#[cfg(feature = "svg")]
+fn svg_needs_system_fonts(svg_data: &[u8]) -> bool {
+    if svg_data.starts_with(&[0x1f, 0x8b]) {
+        return true;
+    }
+    svg_data
+        .windows(5)
+        .any(|w| w.eq_ignore_ascii_case(b"<text"))
+        || svg_data
+            .windows(6)
+            .any(|w| w.eq_ignore_ascii_case(b"<tspan"))
+}
+
+/// 按需加载并以 `Weak` 复用系统字体库：并发解码 SVG `<text>` 时共享，解码结束后自动归还内存，
+/// 避免 Windows 字体元数据永久常驻 30+ MiB 堆内存。
 #[cfg(feature = "svg")]
 fn svg_system_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
-    static FONTDB: std::sync::OnceLock<Arc<resvg::usvg::fontdb::Database>> =
+    use std::sync::{Mutex, Weak};
+
+    static FONTDB: std::sync::OnceLock<Mutex<Weak<resvg::usvg::fontdb::Database>>> =
         std::sync::OnceLock::new();
-    Arc::clone(FONTDB.get_or_init(|| {
+    let slot = FONTDB.get_or_init(|| Mutex::new(Weak::new()));
+    if let Ok(mut guard) = slot.lock() {
+        if let Some(existing) = guard.upgrade() {
+            return existing;
+        }
         let mut db = resvg::usvg::fontdb::Database::new();
         db.load_system_fonts();
-        Arc::new(db)
-    }))
+        let fresh = Arc::new(db);
+        *guard = Arc::downgrade(&fresh);
+        return fresh;
+    }
+    let mut db = resvg::usvg::fontdb::Database::new();
+    db.load_system_fonts();
+    Arc::new(db)
 }
 
 /// 计算 SVG 光栅化目标尺寸与缩放系数：最长边不超过 `max_edge` 并保持宽高比。
@@ -861,13 +1339,21 @@ fn svg_raster_plan(raw_width: f32, raw_height: f32, max_edge: u32) -> (u32, u32,
     };
     let max_edge = max_edge.max(1) as f32;
     let longest = raw_w.max(raw_h);
-    let scale = if longest > max_edge {
+    let mut scale = if longest > max_edge {
         max_edge / longest
     } else {
         1.0
     };
-    let width = (raw_w * scale).round().clamp(1.0, max_edge) as u32;
-    let height = (raw_h * scale).round().clamp(1.0, max_edge) as u32;
+    let mut width = (raw_w * scale).round().clamp(1.0, max_edge) as u32;
+    let mut height = (raw_h * scale).round().clamp(1.0, max_edge) as u32;
+    // 与 `fit_display_dimensions` 保持一致：按 `MAX_GPU_TEXTURE_PIXELS` 封顶总像素，避免方形超大 SVG 分配数百 MiB 画布。
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if pixels > MAX_GPU_TEXTURE_PIXELS {
+        let area_scale = (MAX_GPU_TEXTURE_PIXELS as f64 / pixels as f64).sqrt();
+        scale = (f64::from(scale) * area_scale) as f32;
+        width = ((f64::from(width) * area_scale).floor() as u32).max(1);
+        height = ((f64::from(height) * area_scale).floor() as u32).max(1);
+    }
     (width, height, scale)
 }
 
@@ -877,8 +1363,13 @@ fn decode_svg(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, 
     use resvg::usvg::{Options, Transform, Tree};
 
     let svg_data = read_file_bounded(path, MAX_SVG_FILE_BYTES)?;
+    let fontdb = if svg_needs_system_fonts(&svg_data) {
+        svg_system_fontdb()
+    } else {
+        Arc::new(resvg::usvg::fontdb::Database::new())
+    };
     let opt = Options {
-        fontdb: svg_system_fontdb(),
+        fontdb,
         ..Options::default()
     };
     let tree = Tree::from_data(&svg_data, &opt).map_err(|err| DecodeError::OptionalDecoder {
@@ -1025,10 +1516,24 @@ fn decode_jxl(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, 
         }
     })?;
 
-    Ok(match proxy_max_edge {
-        Some(limit) => DecodedImage::from_rgba_with_proxy(rgba, "JXL".to_owned(), limit),
-        None => DecodedImage::from_rgba(rgba, "JXL".to_owned()),
-    })
+    let (rgba, is_proxy) = match proxy_max_edge {
+        Some(limit) => {
+            let (new_w, new_h) = fit_display_dimensions(width, height, limit.max(1));
+            if new_w < width || new_h < height {
+                let resized = simd_resize_rgba(&rgba, new_w, new_h);
+                drop(rgba);
+                (resized, limit < MAX_GPU_TEXTURE_EDGE)
+            } else {
+                (rgba, false)
+            }
+        }
+        None => (rgba, false),
+    };
+    let mut decoded = DecodedImage::from_rgba(rgba, "JXL".to_owned());
+    decoded.orig_width = width;
+    decoded.orig_height = height;
+    decoded.is_proxy = is_proxy;
+    Ok(decoded)
 }
 
 #[cfg(feature = "jxl")]
@@ -1042,6 +1547,20 @@ fn decode_jxl(_path: &Path, _proxy_max_edge: Option<u32>) -> Result<DecodedImage
         format: "JXL",
         feature: "jxl",
     })
+}
+
+/// 计算等比缩放至最长边不超过 `max_edge` 且总像素不超过 `MAX_GPU_TEXTURE_PIXELS` 的显示目标尺寸。
+#[inline]
+fn fit_display_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    let (fw, fh) = fit_dimensions(width, height, max_edge);
+    let pixels = u64::from(fw).saturating_mul(u64::from(fh));
+    if pixels <= MAX_GPU_TEXTURE_PIXELS {
+        return (fw, fh);
+    }
+    let scale = (MAX_GPU_TEXTURE_PIXELS as f64 / pixels as f64).sqrt();
+    let new_w = ((f64::from(fw) * scale).floor() as u32).max(1);
+    let new_h = ((f64::from(fh) * scale).floor() as u32).max(1);
+    (new_w, new_h)
 }
 
 /// 计算等比缩放至最长边不超过 `max_edge` 后的目标像素尺寸。
@@ -1374,8 +1893,9 @@ mod tests {
     #[test]
     fn huge_svg_dimensions_are_clamped_before_rasterizing() {
         let (w, h, scale) = svg_raster_plan(50_000.0, 50_000.0, MAX_GPU_TEXTURE_EDGE);
-        assert_eq!((w, h), (MAX_GPU_TEXTURE_EDGE, MAX_GPU_TEXTURE_EDGE));
-        assert!((scale - MAX_GPU_TEXTURE_EDGE as f32 / 50_000.0).abs() < 1e-6);
+        assert!(w <= MAX_GPU_TEXTURE_EDGE && h <= MAX_GPU_TEXTURE_EDGE);
+        assert!(u64::from(w) * u64::from(h) <= MAX_GPU_TEXTURE_PIXELS);
+        assert!((scale - w as f32 / 50_000.0).abs() < 1e-3);
 
         let dir = std::env::temp_dir().join(format!("viewrs-svg-huge-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
@@ -1544,5 +2064,73 @@ mod tests {
             try_decode_huge_jpeg_scaled(&buf, 160, true).expect("dct scaled decode");
         assert_eq!((orig_w, orig_h), (640, 480));
         assert!(scaled.width() < 640 && scaled.height() < 480);
+    }
+
+    #[test]
+    fn streams_uncompressed_tiff_with_area_downsampling() {
+        let dir = std::env::temp_dir().join(format!("viewrs-tiff-stream-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("scroll.tif");
+
+        let mut src = RgbImage::new(64, 16);
+        for (x, y, px) in src.enumerate_pixels_mut() {
+            *px = if x < 32 {
+                image::Rgb([200, 40, 20])
+            } else {
+                image::Rgb([20, 120, 220])
+            };
+            let _ = y;
+        }
+        src.save_with_format(&path, ImageFormat::Tiff)
+            .expect("write uncompressed tiff");
+
+        let (scaled, orig_w, orig_h, orient) =
+            try_decode_huge_uncompressed_tiff(&path, 16, true).expect("stream tiff");
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!((orig_w, orig_h, orient), (64, 16, 1));
+        assert_eq!((scaled.width(), scaled.height()), (16, 4));
+        // 左半幅保持红色调，右半幅保持蓝色调
+        assert!(scaled.get_pixel(2, 2)[0] > 180);
+        assert!(scaled.get_pixel(13, 2)[2] > 200);
+    }
+
+    #[test]
+    fn fit_display_dimensions_caps_square_giants_without_hurting_scrolls() {
+        // 4K / 8K (33.2 MP) 相机照片不受影响
+        assert_eq!(
+            fit_display_dimensions(7680, 4320, MAX_GPU_TEXTURE_EDGE),
+            (7680, 4320)
+        );
+        // 超长卷轴《清明上河图》保持满 16384px 宽度（10.1 MP <= 36 MP）
+        let (sw, sh) = fit_display_dimensions(132_778, 5_000, MAX_GPU_TEXTURE_EDGE);
+        assert_eq!(sw, MAX_GPU_TEXTURE_EDGE);
+        assert!((615..=620).contains(&sh));
+        // 方形 17 亿像素《水经注图》按 36 MP 封顶（而非 16384×14512 = 238 MP）
+        let (gw, gh) = fit_display_dimensions(43_890, 38_875, MAX_GPU_TEXTURE_EDGE);
+        assert!(u64::from(gw) * u64::from(gh) <= MAX_GPU_TEXTURE_PIXELS);
+        assert!((6000..=6500).contains(&gw));
+        assert!((5400..=5900).contains(&gh));
+    }
+
+    #[test]
+    fn cmyk32_pixel_to_rgb_matches_non_inverted_cmyk() {
+        assert_eq!(cmyk32_pixel_to_rgb(0, 0, 0, 0), (255, 255, 255));
+        assert_eq!(cmyk32_pixel_to_rgb(0, 0, 0, 255), (0, 0, 0));
+        assert_eq!(cmyk32_pixel_to_rgb(255, 0, 0, 0), (0, 255, 255));
+        assert_eq!(cmyk32_pixel_to_rgb(0, 255, 0, 0), (255, 0, 255));
+        assert_eq!(cmyk32_pixel_to_rgb(0, 0, 255, 0), (255, 255, 0));
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn svg_text_detection_avoids_loading_fonts_for_pure_shapes() {
+        assert!(!svg_needs_system_fonts(
+            b"<svg xmlns='http://www.w3.org/2000/svg'><rect width='10' height='10'/></svg>"
+        ));
+        assert!(svg_needs_system_fonts(
+            b"<svg xmlns='http://www.w3.org/2000/svg'><TEXT>hi</TEXT></svg>"
+        ));
+        assert!(svg_needs_system_fonts(&[0x1f, 0x8b, 0x08, 0x00]));
     }
 }

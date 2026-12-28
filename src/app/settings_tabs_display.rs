@@ -12,7 +12,7 @@ use crate::i18n::LanguagePref;
 use crate::settings::{
     FILMSTRIP_COUNT_OPTIONS, MiddleClickAction, NAV_BUTTONS_HIDE_OPTIONS, NAV_BUTTONS_OFF,
     SLIDESHOW_INTERVAL_OPTIONS, StartupWindowMode, TOOLBAR_HIDE_OFF, TOOLBAR_HIDE_OPTIONS,
-    ToolbarPosition, TransitionMode, WHEEL_ZOOM_OPTIONS, WheelAction,
+    ToolbarPosition, ToolbarWakeMode, TransitionMode, WHEEL_ZOOM_OPTIONS, WheelAction,
 };
 
 impl ViewRsApp {
@@ -35,7 +35,12 @@ impl ViewRsApp {
         let cell_divider = || settings_cell_divider(palette);
 
         // Language chips (always show native autonyms so users can always switch back)
-        let mut lang_chips = div().flex().items_center().gap_1();
+        let mut lang_chips = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_1();
         for (i, &pref) in LanguagePref::ALL.iter().enumerate() {
             let selected = self.settings.language == pref;
             lang_chips = lang_chips.child(
@@ -82,7 +87,12 @@ impl ViewRsApp {
         }
 
         // Toolbar hide chips (unified for windowed & fullscreen)
-        let mut toolbar_hide_chips = div().flex().items_center().gap_1p5();
+        let mut toolbar_hide_chips = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_1p5();
         for (i, &secs) in TOOLBAR_HIDE_OPTIONS.iter().enumerate() {
             let selected = self.settings.toolbar_hide_secs == secs;
             let label = if secs == TOOLBAR_HIDE_OFF {
@@ -156,7 +166,12 @@ impl ViewRsApp {
         }
 
         // Nav buttons hide chips
-        let mut nav_chips = div().flex().items_center().gap_1p5();
+        let mut nav_chips = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_1p5();
         for (i, &secs) in NAV_BUTTONS_HIDE_OPTIONS.iter().enumerate() {
             let selected = self.settings.nav_buttons_hide_secs == secs;
             let label = if secs == NAV_BUTTONS_OFF {
@@ -225,6 +240,7 @@ impl ViewRsApp {
                 .child(
                     div()
                         .rounded_xl()
+                        .flex_shrink_0()
                         .bg(rgb(palette.surface_bg))
                         .border_1()
                         .border_color(rgb(palette.border_color))
@@ -233,7 +249,8 @@ impl ViewRsApp {
                         .flex_col()
                         .child(
                             div()
-                                .h(px(48.0))
+                                .min_h(px(48.0))
+                                .py_2()
                                 .px_4()
                                 .flex()
                                 .items_center()
@@ -266,7 +283,8 @@ impl ViewRsApp {
                         .child(cell_divider())
                         .child(
                             div()
-                                .h(px(48.0))
+                                .min_h(px(48.0))
+                                .py_2()
                                 .px_4()
                                 .flex()
                                 .items_center()
@@ -391,7 +409,8 @@ impl ViewRsApp {
                         .child(cell_divider())
                         .child(
                             div()
-                                .h(px(48.0))
+                                .min_h(px(48.0))
+                                .py_2()
                                 .px_4()
                                 .flex()
                                 .items_center()
@@ -433,7 +452,8 @@ impl ViewRsApp {
                         .child(cell_divider())
                         .child(
                             div()
-                                .h(px(48.0))
+                                .min_h(px(48.0))
+                                .py_2()
                                 .px_4()
                                 .flex()
                                 .items_center()
@@ -486,7 +506,8 @@ impl ViewRsApp {
                         .child(cell_divider())
                         .child(
                             div()
-                                .h(px(48.0))
+                                .min_h(px(48.0))
+                                .py_2()
                                 .px_4()
                                 .flex()
                                 .items_center()
@@ -516,7 +537,12 @@ impl ViewRsApp {
                                         ),
                                 )
                                 .child({
-                                    let mut count_chips = div().flex().items_center().gap_1p5();
+                                    let mut count_chips = div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_1p5();
                                     for (i, &count) in FILMSTRIP_COUNT_OPTIONS.iter().enumerate() {
                                         let selected = self.settings.filmstrip_count == count;
                                         count_chips = count_chips.child(
@@ -567,7 +593,8 @@ impl ViewRsApp {
                         .child(cell_divider())
                         .child(
                             div()
-                                .h(px(48.0))
+                                .min_h(px(48.0))
+                                .py_2()
                                 .px_4()
                                 .flex()
                                 .items_center()
@@ -597,7 +624,12 @@ impl ViewRsApp {
                                         ),
                                 )
                                 .child({
-                                    let mut pos_chips = div().flex().items_center().gap_1p5();
+                                    let mut pos_chips = div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_1p5();
                                     for (i, &pos) in ToolbarPosition::ALL.iter().enumerate() {
                                         let selected = self.settings.toolbar_position == pos;
                                         pos_chips = pos_chips.child(
@@ -647,7 +679,8 @@ impl ViewRsApp {
                         .child(cell_divider())
                         .child(
                             div()
-                                .h(px(48.0))
+                                .min_h(px(48.0))
+                                .py_2()
                                 .px_4()
                                 .flex()
                                 .items_center()
@@ -681,7 +714,97 @@ impl ViewRsApp {
                         .child(cell_divider())
                         .child(
                             div()
-                                .h(px(48.0))
+                                .min_h(px(48.0))
+                                .py_2()
+                                .px_4()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2p5()
+                                        .flex_shrink_0()
+                                        .child(
+                                            svg()
+                                                .path("icons/keyboard.svg")
+                                                .size(px(15.0))
+                                                .text_color(rgb(palette.text_muted)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(palette.text_primary))
+                                                .child(locale.pick(
+                                                    "唤醒方式",
+                                                    "喚醒方式",
+                                                    "Wake Trigger",
+                                                    "再表示トリガー",
+                                                )),
+                                        ),
+                                )
+                                .child({
+                                    let mut wake_chips = div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_1p5();
+                                    for (i, &mode) in ToolbarWakeMode::ALL.iter().enumerate() {
+                                        let selected = self.settings.toolbar_wake_mode == mode;
+                                        wake_chips = wake_chips.child(
+                                            div()
+                                                .id(("settings-toolbar-wake", i))
+                                                .h(px(26.0))
+                                                .px_2p5()
+                                                .whitespace_nowrap()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(rgb(if selected {
+                                                    palette.active_bg
+                                                } else {
+                                                    palette.canvas_bg
+                                                }))
+                                                .border_1()
+                                                .border_color(rgb(if selected {
+                                                    palette.accent
+                                                } else {
+                                                    palette.border_color
+                                                }))
+                                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_xs()
+                                                .font_weight(if selected {
+                                                    FontWeight::MEDIUM
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(rgb(if selected {
+                                                    palette.accent
+                                                } else {
+                                                    palette.text_primary
+                                                }))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.settings.toolbar_wake_mode = mode;
+                                                    this.persist_settings();
+                                                    cx.notify();
+                                                }))
+                                                .child(mode.label(locale)),
+                                        );
+                                    }
+                                    wake_chips
+                                }),
+                        )
+                        .child(cell_divider())
+                        .child(
+                            div()
+                                .min_h(px(48.0))
+                                .py_2()
                                 .px_4()
                                 .flex()
                                 .items_center()
@@ -715,7 +838,8 @@ impl ViewRsApp {
                         .child(cell_divider())
                         .child(
                             div()
-                                .h(px(48.0))
+                                .min_h(px(48.0))
+                                .py_2()
                                 .px_4()
                                 .flex()
                                 .items_center()
@@ -747,7 +871,12 @@ impl ViewRsApp {
                                         ),
                                 )
                                 .child({
-                                    let mut startup_chips = div().flex().items_center().gap_1();
+                                    let mut startup_chips = div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_1();
                                     for (i, &mode) in StartupWindowMode::ALL.iter().enumerate() {
                                         let selected = self.settings.startup_window_mode == mode;
                                         startup_chips = startup_chips.child(
@@ -817,7 +946,12 @@ impl ViewRsApp {
         let cell_divider = || settings_cell_divider(palette);
 
         // Slideshow interval chips
-        let mut slide_chips = div().flex().items_center().gap_1p5();
+        let mut slide_chips = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_1p5();
         for (i, &secs) in SLIDESHOW_INTERVAL_OPTIONS.iter().enumerate() {
             let selected = self.settings.slideshow_interval_secs == secs;
             slide_chips = slide_chips.child(
@@ -863,7 +997,12 @@ impl ViewRsApp {
         }
 
         // Wheel zoom step chips
-        let mut zoom_chips = div().flex().items_center().gap_1p5();
+        let mut zoom_chips = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_1p5();
         for (i, &pct) in WHEEL_ZOOM_OPTIONS.iter().enumerate() {
             let selected = self.settings.wheel_zoom_percent == pct;
             zoom_chips = zoom_chips.child(
@@ -909,7 +1048,12 @@ impl ViewRsApp {
         }
 
         // Transition mode chips
-        let mut trans_chips = div().flex().items_center().gap_1p5();
+        let mut trans_chips = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_1p5();
         for (i, &mode) in TransitionMode::ALL.iter().enumerate() {
             let selected = self.settings.transition_mode == mode;
             trans_chips = trans_chips.child(
@@ -971,13 +1115,15 @@ impl ViewRsApp {
                     .child(
                         div()
                             .rounded_xl()
+                            .flex_shrink_0()
                             .bg(rgb(palette.surface_bg))
                             .border_1()
                             .border_color(rgb(palette.border_color))
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .h(px(48.0))
+                                    .min_h(px(48.0))
+                                    .py_2()
                                     .px_4()
                                     .flex()
                                     .items_center()
@@ -1037,6 +1183,7 @@ impl ViewRsApp {
                     .child(
                         div()
                             .rounded_xl()
+                            .flex_shrink_0()
                             .bg(rgb(palette.surface_bg))
                             .border_1()
                             .border_color(rgb(palette.border_color))
@@ -1045,7 +1192,8 @@ impl ViewRsApp {
                             .flex_col()
                             .child(
                                 div()
-                                    .h(px(48.0))
+                                    .min_h(px(48.0))
+                                    .py_2()
                                     .px_4()
                                     .flex()
                                     .items_center()
@@ -1231,7 +1379,8 @@ impl ViewRsApp {
                             .child(cell_divider())
                             .child(
                                 div()
-                                    .h(px(48.0))
+                                    .min_h(px(48.0))
+                                    .py_2()
                                     .px_4()
                                     .flex()
                                     .items_center()
@@ -1274,7 +1423,8 @@ impl ViewRsApp {
                             .child(cell_divider())
                             .child(
                                 div()
-                                    .h(px(48.0))
+                                    .min_h(px(48.0))
+                                    .py_2()
                                     .px_4()
                                     .flex()
                                     .items_center()
@@ -1327,7 +1477,8 @@ impl ViewRsApp {
                             .child(cell_divider())
                             .child(
                                 div()
-                                    .h(px(48.0))
+                                    .min_h(px(48.0))
+                                    .py_2()
                                     .px_4()
                                     .flex()
                                     .items_center()
@@ -1357,7 +1508,12 @@ impl ViewRsApp {
                                             ),
                                     )
                                     .child({
-                                        let mut wheel_chips = div().flex().items_center().gap_1p5();
+                                        let mut wheel_chips = div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_end()
+                                            .gap_1p5();
                                         for (i, &act) in WheelAction::ALL.iter().enumerate() {
                                             let selected = self.settings.wheel_action == act;
                                             wheel_chips = wheel_chips.child(
@@ -1408,7 +1564,8 @@ impl ViewRsApp {
                             .child(cell_divider())
                             .child(
                                 div()
-                                    .h(px(48.0))
+                                    .min_h(px(48.0))
+                                    .py_2()
                                     .px_4()
                                     .flex()
                                     .items_center()
@@ -1440,7 +1597,12 @@ impl ViewRsApp {
                                             ),
                                     )
                                     .child({
-                                        let mut mid_chips = div().flex().items_center().gap_1p5();
+                                        let mut mid_chips = div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_end()
+                                            .gap_1p5();
                                         for (i, &act) in MiddleClickAction::ALL.iter().enumerate() {
                                             let selected = self.settings.middle_click_action == act;
                                             mid_chips = mid_chips.child(
@@ -1491,7 +1653,8 @@ impl ViewRsApp {
                             .child(cell_divider())
                             .child(
                                 div()
-                                    .h(px(48.0))
+                                    .min_h(px(48.0))
+                                    .py_2()
                                     .px_4()
                                     .flex()
                                     .items_center()
@@ -1525,7 +1688,8 @@ impl ViewRsApp {
                             .child(cell_divider())
                             .child(
                                 div()
-                                    .h(px(48.0))
+                                    .min_h(px(48.0))
+                                    .py_2()
                                     .px_4()
                                     .flex()
                                     .items_center()
@@ -1574,13 +1738,15 @@ impl ViewRsApp {
                     .child(
                         div()
                             .rounded_xl()
+                            .flex_shrink_0()
                             .bg(rgb(palette.surface_bg))
                             .border_1()
                             .border_color(rgb(palette.border_color))
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .h(px(48.0))
+                                    .min_h(px(48.0))
+                                    .py_2()
                                     .px_4()
                                     .flex()
                                     .items_center()
@@ -1638,13 +1804,15 @@ impl ViewRsApp {
                     .child(
                         div()
                             .rounded_xl()
+                            .flex_shrink_0()
                             .bg(rgb(palette.surface_bg))
                             .border_1()
                             .border_color(rgb(palette.border_color))
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .h(px(48.0))
+                                    .min_h(px(48.0))
+                                    .py_2()
                                     .px_4()
                                     .flex()
                                     .items_center()

@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 
@@ -14,16 +14,21 @@ use gpui::RenderImage;
 
 use crate::decoder::{self, DecodeError, DecodedImage, Rotation};
 
-/// 默认最大缓存图片张数（配合 2048px 显示代理可流畅常驻当前 + 前后 2 张）。
-pub const DEFAULT_MAX_ENTRIES: usize = 5;
-/// 默认最大缓存内存预算（64 MiB，单张 2048px 代理图约 9–12 MiB）。
-pub const DEFAULT_MAX_BYTES: usize = 64 * 1024 * 1024;
-/// 切图时向前后预加载的张数半径（±2，方向优先）。
-pub const PRELOAD_RADIUS: usize = 2;
-/// 后台预加载并行工作线程数。
-const PRELOAD_WORKERS: usize = 2;
+/// 默认最大缓存图片张数（当前 + 前后各 1 张，兼顾切图零延迟与低常驻内存）。
+pub const DEFAULT_MAX_ENTRIES: usize = 3;
+/// 默认最大缓存内存预算（32 MiB，单张 2048px 代理图约 9–12 MiB，切过动图后即刻淘汰释放）。
+pub const DEFAULT_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// 切图时向前后预加载的张数半径（±1，方向优先）。
+pub const PRELOAD_RADIUS: usize = 1;
+/// 后台预加载工作线程数（单线程串行预读，避免双线程同时解码大图叠加内存峰值）。
+const PRELOAD_WORKERS: usize = 1;
 /// 后台预加载跳过超过该文件大小的超大原图（20 MiB），切图时按需解码。
 const MAX_PRELOAD_FILE_BYTES: u64 = 20 * 1024 * 1024;
+/// 后台缩略图跳过超过该文件大小的超大原图（64 MiB），防止 1.9 GB 级 TIFF 被整文件读爆内存。
+const MAX_THUMB_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// 后台预加载与后台缩略图允许解码的最大原图像素数（48 MP）：
+/// 常规 4K/8K/45MP 照片照常预读，但 16384×16384 PNG（磁盘仅 3MB、解压 768MB）等高压缩巨图仅在用户主动切到时按需解码。
+const MAX_BG_DECODE_PIXELS: u64 = 48_000_000;
 /// 缩略图最长边（像素），保证缩略图清晰度与极低内存占用。
 pub const THUMBNAIL_MAX_EDGE: u32 = 160;
 /// 缩略图缓存最多保留的条目数，防止浏览超大目录时内存无限增长。
@@ -131,6 +136,7 @@ impl CacheInner {
 #[derive(Clone)]
 pub struct ImageCache {
     inner: Arc<Mutex<CacheInner>>,
+    has_evicted: Arc<AtomicBool>,
 }
 
 impl Default for ImageCache {
@@ -145,6 +151,7 @@ impl ImageCache {
     pub fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             inner: Arc::new(Mutex::new(CacheInner::new(max_entries, max_bytes))),
+            has_evicted: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -169,13 +176,21 @@ impl ImageCache {
         guard.entries.contains_key(&key)
     }
 
+    /// 零锁检测是否有待释放的被淘汰纹理/缓冲。
+    #[must_use]
+    pub fn has_evicted(&self) -> bool {
+        self.has_evicted.load(Ordering::Acquire)
+    }
+
     /// 取出已被 LRU 淘汰或失效的图片，供 UI 调用 `cx.drop_image` 释放 GPU 图集纹理。
     #[must_use]
     pub fn drain_evicted(&self) -> Vec<Arc<DecodedImage>> {
         let Ok(mut guard) = self.inner.lock() else {
             return Vec::new();
         };
-        guard.evicted.drain(..).collect()
+        let drained = guard.evicted.drain(..).collect();
+        self.has_evicted.store(false, Ordering::Release);
+        drained
     }
 
     /// 统计 `files` 列表中已缓存（原始方向 0°）的图片数量。
@@ -202,6 +217,9 @@ impl ImageCache {
             return;
         };
         guard.insert(key, img);
+        if !guard.evicted.is_empty() {
+            self.has_evicted.store(true, Ordering::Release);
+        }
     }
 
     /// 失效并移除指定路径的全部旋转版本（如移入回收站后）。
@@ -210,6 +228,9 @@ impl ImageCache {
             return;
         };
         guard.remove_all_for_path(path);
+        if !guard.evicted.is_empty() {
+            self.has_evicted.store(true, Ordering::Release);
+        }
     }
 
     /// 同步获取或解码指定路径（原始方向 0°）的图片。
@@ -502,7 +523,11 @@ impl Preloader {
                         };
 
                         let skip_large = std::fs::metadata(&path)
-                            .is_ok_and(|m| m.len() > MAX_PRELOAD_FILE_BYTES);
+                            .is_ok_and(|m| m.len() > MAX_PRELOAD_FILE_BYTES)
+                            || decoder::exceeds_background_pixel_budget(
+                                &path,
+                                MAX_BG_DECODE_PIXELS,
+                            );
                         if !skip_large {
                             match decoder::decode_file(&path) {
                                 Ok(img) => {
@@ -597,6 +622,16 @@ impl ThumbnailLoader {
                                 THUMBNAIL_MAX_EDGE,
                             );
                             thumbs.insert(path, thumb);
+                            continue;
+                        }
+                        let skip_large = std::fs::metadata(&path)
+                            .is_ok_and(|m| m.len() > MAX_THUMB_FILE_BYTES)
+                            || decoder::exceeds_background_pixel_budget(
+                                &path,
+                                MAX_BG_DECODE_PIXELS,
+                            );
+                        if skip_large {
+                            log::debug!("后台缩略图跳过超大文件 {}", path.display());
                             continue;
                         }
                         match decoder::decode_thumbnail_file(&path, THUMBNAIL_MAX_EDGE) {
@@ -809,21 +844,11 @@ mod tests {
         let files: Vec<PathBuf> = (0..6).map(|i| PathBuf::from(format!("{i}.jpg"))).collect();
         assert_eq!(
             build_preload_order(&files, 2, 1),
-            vec![
-                PathBuf::from("3.jpg"),
-                PathBuf::from("4.jpg"),
-                PathBuf::from("1.jpg"),
-                PathBuf::from("0.jpg"),
-            ]
+            vec![PathBuf::from("3.jpg"), PathBuf::from("1.jpg")]
         );
         assert_eq!(
             build_preload_order(&files, 2, -1),
-            vec![
-                PathBuf::from("1.jpg"),
-                PathBuf::from("0.jpg"),
-                PathBuf::from("3.jpg"),
-                PathBuf::from("4.jpg"),
-            ]
+            vec![PathBuf::from("1.jpg"), PathBuf::from("3.jpg")]
         );
     }
 }

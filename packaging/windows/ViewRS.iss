@@ -39,7 +39,9 @@ Name: "associate"; Description: "将 ViewRS 添加到 Windows 图片右键「打
 Source: "..\..\target\release\viewrs.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.en.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\README.zh-TW.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.ja.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 

@@ -17,22 +17,52 @@ use crate::settings::{MiddleClickAction, WheelAction};
 use crate::viewer::{FitMode, Viewport};
 
 impl ViewRsApp {
-    /// 当画面物理渲染尺寸超过 `2048px` 显示代理纹理时（放大、1:1、或 Retina 高分屏浏览超大图），
-    /// 在后台异步解码完整原图（上限 16384px）并原地无缝替换，切走后即释放以保持极低常驻内存。
+    /// 当用户主动放大 / 切换 1:1 且物理渲染尺寸超过 `2048px` 显示代理纹理时，
+    /// 在后台异步解码高清原图（上限 16384px / 36MP）并原地无缝替换；
+    /// 当缩回适应窗口（`FitMode::FitWindow`）或缩回代理分辨率以内时，立即切回保留的 `2048px` 代理并释放巨型 CPU+GPU 纹理。
     pub(super) fn maybe_upgrade_proxy_to_full(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(image) = self.current_image.as_ref() else {
             return;
         };
+        let scale_factor = window.scale_factor().max(1.0);
+        let rendered_phys_longest =
+            (image.orig_width.max(image.orig_height) as f32) * self.viewport.zoom() * scale_factor;
+        let in_fit_mode = self.viewport.mode() == FitMode::FitWindow;
+
         if !image.is_proxy {
+            // 仅对放大升级后的重型高清纹理（> 32 MiB）执行自动回切；
+            // 回到 Fit 模式或缩至代理尺寸 95% 以内时立即释放 137+137 MiB 纹理。
+            const DOWNGRADE_MIN_BYTES: usize = 32 * 1024 * 1024;
+            if self.zoom_anim.is_none()
+                && image.animation.is_none()
+                && image.estimated_bytes() > DOWNGRADE_MIN_BYTES
+            {
+                let cached_proxy = self.upgraded_from_proxy.as_ref().cloned().or_else(|| {
+                    self.files
+                        .get(self.current_index)
+                        .and_then(|p| self.cache.get_rotated(p, self.rotation_turns))
+                        .filter(|img| img.is_proxy)
+                });
+                if let Some(proxy) = cached_proxy {
+                    let proxy_longest = proxy.width.max(proxy.height) as f32;
+                    if in_fit_mode || rendered_phys_longest <= proxy_longest * 0.95 {
+                        self.upgraded_from_proxy = None;
+                        let old = self.current_image.replace(proxy);
+                        self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
+        // 适应窗口浏览（Fit）保持 2048px 显示代理，避免 2K/4K 大窗口翻图时未经放大就触发 36MP 巨型纹理分配。
+        if in_fit_mode {
             return;
         }
         let generation = self.load_generation;
         if self.full_res_loading_gen == Some(generation) {
             return;
         }
-        let scale_factor = window.scale_factor().max(1.0);
-        let rendered_phys_longest =
-            (image.orig_width.max(image.orig_height) as f32) * self.viewport.zoom() * scale_factor;
         let proxy_longest = image.width.max(image.height) as f32;
         if rendered_phys_longest <= proxy_longest * 1.15 {
             return;
@@ -61,7 +91,11 @@ impl ViewRsApp {
                 if app.load_generation != generation
                     || app.rotation_turns != turns
                     || app.displayed_path.as_deref() != Some(path.as_path())
+                    || app.viewport.mode() == FitMode::FitWindow
                 {
+                    if app.full_res_loading_gen == Some(generation) {
+                        app.full_res_loading_gen = None;
+                    }
                     if let Ok(stale) = result {
                         Self::drop_decoded_textures(&stale, cx);
                     }
@@ -70,6 +104,11 @@ impl ViewRsApp {
                 app.full_res_loading_gen = None;
                 if let Ok(full) = result {
                     let old = app.current_image.replace(full);
+                    if let Some(ref prev) = old
+                        && prev.is_proxy
+                    {
+                        app.upgraded_from_proxy = Some(Arc::clone(prev));
+                    }
                     app.drop_current_texture_if_replaced(old, app.current_image.as_ref(), cx);
                     cx.notify();
                 }
@@ -847,8 +886,9 @@ impl ViewRsApp {
     }
 
     pub(super) fn canvas_window_drag_active(&self) -> bool {
-        let drag_mode =
-            self.frameless_fit_mode || (self.settings.toolbar_disabled() && !self.peeking_top_bar);
+        let drag_mode = self.frameless_fit_mode
+            || ((self.settings.toolbar_disabled() || self.is_compact_window())
+                && !self.peeking_top_bar);
         drag_mode
             && !self.has_modal_dialog()
             && self.current_image.as_ref().is_some_and(|img| {
@@ -966,7 +1006,9 @@ impl ViewRsApp {
         let was_hidden = !self.chrome_visible;
         let mut peek_changed = false;
         let mouse_y = f32::from(event.position.y);
-        if self.settings.toolbar_disabled() && !self.frameless_fit_mode && !self.has_modal_dialog()
+        if (self.settings.toolbar_disabled() || self.is_compact_window())
+            && !self.frameless_fit_mode
+            && !self.has_modal_dialog()
         {
             let next_peek = if self.peeking_top_bar {
                 mouse_y <= TOP_BAR_HEIGHT + 8.0
@@ -1024,7 +1066,7 @@ impl ViewRsApp {
             self.chrome_wake_anchor = None;
         }
 
-        self.mark_active();
+        self.last_activity = Instant::now();
         if !self.has_modal_dialog() {
             self.wake_chrome(cx);
             self.wake_nav_buttons(cx);

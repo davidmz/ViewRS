@@ -67,6 +67,8 @@ actions!(
         RenameFile,
         /// 切换窗口置顶（Ctrl/Cmd+T）。
         ToggleAlwaysOnTop,
+        /// 在确认弹窗（如删除确认框）中按 Enter 确认主操作。
+        ConfirmDialog,
     ]
 );
 
@@ -89,8 +91,9 @@ pub fn register_keybindings(cx: &mut App) {
     let context = Some("ViewRs");
     let modal_context = Some("ViewRsModal");
     cx.bind_keys([
-        // 模态弹窗（重命名/设置/打印/导出/编辑/删除确认等）仅保留 Esc 关闭，彻底隔离画布单键与组合键。
+        // 模态弹窗（重命名/设置/打印/导出/编辑/删除确认等）仅保留 Esc 关闭及 Enter 确认（仅限删除确认框），彻底隔离画布单键与组合键。
         KeyBinding::new("escape", Escape, modal_context),
+        KeyBinding::new("enter", ConfirmDialog, modal_context),
         // 打开文件 / 打开文件夹 / 复制 / 打印（兼容 macOS Cmd 与 Windows/Linux Ctrl）
         KeyBinding::new(sec!("o"), OpenFile, context),
         KeyBinding::new(sec!("shift-o"), OpenFolder, context),

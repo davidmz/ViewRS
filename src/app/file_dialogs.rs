@@ -33,7 +33,7 @@ impl ViewRsApp {
         cx.notify();
     }
 
-    fn confirm_trash_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_trash_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_trash_confirm = false;
         self.mark_active();
         let Some(path) = self.delete_target_path.take() else {
@@ -90,6 +90,7 @@ impl ViewRsApp {
                     self.load_generation = self.load_generation.wrapping_add(1);
                     self.full_res_loading_gen = None;
                     self.displayed_path = None;
+                    self.upgraded_from_proxy = None;
                     self.loading_preview = None;
                     let old = self.current_image.take();
                     self.drop_current_texture_if_replaced(old, None, cx);

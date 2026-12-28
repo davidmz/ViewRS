@@ -27,7 +27,7 @@
 - **文档约束**：**不要**在各语言 README 中写冗长的硬件配置/跑分测试脚注。
 
 ### 3. 更新机制与 Cloudflare 镜像约束
-- 应用更新采用双源回退：优先请求 Cloudflare Worker 边缘缓存镜像 `https://dl.942159879.xyz/latest.json`（5 分钟缓存 + WAF 单 IP 限流），不可达或校验失败时自动回退至 GitHub Releases。
+- 应用更新采用双源回退：**优先请求 GitHub Releases**（短超时连接探测），不可达或超时时自动回退至 Cloudflare Worker 边缘缓存镜像 `https://dl.942159879.xyz/latest.json`（5 分钟缓存 + WAF 单 IP 限流），以节省 CF 免费额度。
 - 严格保留受信任 HTTPS 主机白名单（`is_trusted_update_url`）与纯 Rust SHA-256 强制校验。
 - 更新功能/默认行为（如自动检查频率、镜像地址）变更时，必须同步更新 4 份 README 与 `src/updater.rs` 顶部注释，避免文案与实现脱节。
 

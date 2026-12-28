@@ -292,6 +292,47 @@ impl SortField {
     }
 }
 
+/// 工具栏自动隐藏后的唤醒方式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolbarWakeMode {
+    /// 鼠标移动或键盘操作均唤醒工具栏（默认）。
+    #[default]
+    MouseAndKeyboard,
+    /// 仅鼠标移动唤醒（键盘切图/缩放不打扰看图）。
+    MouseOnly,
+}
+
+impl ToolbarWakeMode {
+    pub const ALL: &'static [Self] = &[Self::MouseOnly, Self::MouseAndKeyboard];
+
+    #[must_use]
+    pub const fn label(self, locale: Locale) -> &'static str {
+        match self {
+            Self::MouseOnly => locale.pick("仅鼠标", "僅滑鼠", "Mouse", "マウスのみ"),
+            Self::MouseAndKeyboard => {
+                locale.pick("鼠标或键盘", "滑鼠或鍵盤", "Mouse & Key", "マウス/キー")
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::MouseOnly => "mouse",
+            Self::MouseAndKeyboard => "mouse_or_keyboard",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "mouse" | "mouse_only" => Some(Self::MouseOnly),
+            "mouse_or_keyboard" | "both" | "all" => Some(Self::MouseAndKeyboard),
+            _ => None,
+        }
+    }
+}
+
 /// 应用启动时的窗口状态模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StartupWindowMode {
@@ -416,6 +457,8 @@ pub struct AppSettings {
     pub anim_auto_play: bool,
     /// 顶/底工具栏自动隐藏延迟（窗口与全屏统一：`0` 表示常驻，`TOOLBAR_HIDE_OFF` 表示不显示）。
     pub toolbar_hide_secs: u64,
+    /// 工具栏自动隐藏后的唤醒方式（仅鼠标 / 鼠标或键盘）。
+    pub toolbar_wake_mode: ToolbarWakeMode,
     /// 裁剪/编辑点击「保存」时是否直接覆盖原图（默认 `false`，在原路径另存副本）。
     pub editor_overwrite_original: bool,
     /// 左右切换按钮鼠标静置自动隐藏的秒数（`0` 表示常驻，`NAV_BUTTONS_OFF` 表示不显示）。
@@ -453,6 +496,7 @@ impl Default for AppSettings {
             wheel_zoom_percent: 12,
             anim_auto_play: true,
             toolbar_hide_secs: 0,
+            toolbar_wake_mode: ToolbarWakeMode::MouseAndKeyboard,
             editor_overwrite_original: false,
             nav_buttons_hide_secs: 3,
             transition_mode: TransitionMode::Fade,
@@ -542,6 +586,7 @@ impl AppSettings {
              wheel_zoom_percent={}\n\
              anim_auto_play={}\n\
              toolbar_hide_secs={}\n\
+             toolbar_wake_mode={}\n\
              editor_overwrite_original={}\n\
              nav_buttons_hide_secs={}\n\
              transition_mode={}\n\
@@ -564,6 +609,7 @@ impl AppSettings {
             self.wheel_zoom_percent,
             self.anim_auto_play,
             toolbar_hide,
+            self.toolbar_wake_mode.as_key(),
             self.editor_overwrite_original,
             nav_hide,
             self.transition_mode.as_key(),
@@ -669,6 +715,11 @@ impl AppSettings {
                         s.toolbar_hide_secs = TOOLBAR_HIDE_OFF;
                     } else if let Ok(n) = val.parse::<u64>() {
                         s.toolbar_hide_secs = if n == 0 { 0 } else { n.clamp(1, 30) };
+                    }
+                }
+                "toolbar_wake_mode" => {
+                    if let Some(m) = ToolbarWakeMode::from_key(val) {
+                        s.toolbar_wake_mode = m;
                     }
                 }
                 "fullscreen_hide_all" => {
@@ -928,6 +979,7 @@ mod tests {
             wheel_zoom_percent: 20,
             anim_auto_play: false,
             toolbar_hide_secs: 3,
+            toolbar_wake_mode: ToolbarWakeMode::MouseOnly,
             editor_overwrite_original: true,
             nav_buttons_hide_secs: 5,
             transition_mode: TransitionMode::Slide,
