@@ -14,7 +14,7 @@ use super::theme::{ThemeMode, ThemePalette};
 use super::widgets::option_chip;
 use super::{PICKER_PAGE_SIZE, ViewRsApp};
 use crate::decoder::{self, DecodedImage, Rotation};
-use crate::editor::{self, ExportFormat, ExportSettings, ResizePreset};
+use crate::editor::{self, EditAdjustments, ExportFormat, ExportSettings, ResizePreset};
 use crate::i18n::Locale;
 
 impl ViewRsApp {
@@ -318,6 +318,7 @@ impl ViewRsApp {
         }
         let from_editor = self.export_from_editor;
         let mut rotated_current: Option<(PathBuf, Option<Arc<DecodedImage>>, u8)> = None;
+        let mut editor_job: Option<(PathBuf, Arc<image::RgbaImage>, EditAdjustments)> = None;
         let mut targets: Vec<(PathBuf, Option<image::RgbaImage>)> = if from_editor {
             let Some(path) = self.editor_source_path.clone() else {
                 return;
@@ -325,8 +326,8 @@ impl ViewRsApp {
             let Some(base) = self.editor_base_rgba.as_ref() else {
                 return;
             };
-            let edited = editor::apply_edits(base, &self.editor_edits, true);
-            vec![(path, Some(edited))]
+            editor_job = Some((path.clone(), Arc::clone(base), self.editor_edits));
+            vec![(path, None)]
         } else {
             let selected = self.selected_export_indices();
             let turns = self.rotation_turns % 4;
@@ -355,6 +356,12 @@ impl ViewRsApp {
         cx.notify();
 
         let task = cx.background_executor().spawn(async move {
+            if let Some((path, base, edits)) = editor_job {
+                let edited = editor::apply_edits(&base, &edits, true);
+                if let Some(entry) = targets.iter_mut().find(|(p, _)| p == &path) {
+                    entry.1 = Some(edited);
+                }
+            }
             if let Some((path, displayed_full, turns)) = rotated_current {
                 let rgba = match displayed_full {
                     Some(image) => image.to_rgba_image(),

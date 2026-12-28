@@ -82,7 +82,10 @@ impl ViewRsApp {
         } else {
             None
         };
-        if let Some(image) = displayed_full {
+        let small_displayed_full = displayed_full
+            .as_ref()
+            .is_some_and(|image| u64::from(image.width) * u64::from(image.height) <= 4_000_000);
+        if small_displayed_full && let Some(image) = displayed_full.as_ref() {
             let base_rgba = Arc::new(image.to_rgba_image());
             let preview_base = Self::scaled_editor_preview_base(&base_rgba);
             let preview =
@@ -115,11 +118,15 @@ impl ViewRsApp {
 
         let path_for_worker = path.clone();
         let task = cx.background_executor().spawn(async move {
-            let mut full = decoder::decode_file_full(&path_for_worker).ok()?;
-            for _ in 0..turns {
-                full = full.rotated(Rotation::Cw90);
-            }
-            let base_rgba = Arc::new(full.to_rgba_image());
+            let base_rgba = if let Some(image) = displayed_full {
+                Arc::new(image.to_rgba_image())
+            } else {
+                let mut full = decoder::decode_file_full(&path_for_worker).ok()?;
+                for _ in 0..turns {
+                    full = full.rotated(Rotation::Cw90);
+                }
+                Arc::new(full.to_rgba_image())
+            };
             let preview_base = Self::scaled_editor_preview_base(&base_rgba);
             let preview =
                 editor::build_editor_preview(&preview_base, &EditAdjustments::default(), 900);
