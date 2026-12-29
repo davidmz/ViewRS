@@ -394,6 +394,14 @@ impl ViewRsApp {
 
         if updater::consume_just_upgraded_version().is_some() {
             app.show_whats_new = true;
+            #[cfg(target_os = "windows")]
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(err) = crate::associations::refresh_existing_default_icons() {
+                        log::warn!("升级后静默刷新文件图标失败：{err}");
+                    }
+                })
+                .detach();
         }
         if let Some(path) = initial_path {
             app.open_path(&path, window, cx);
