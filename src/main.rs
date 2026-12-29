@@ -16,6 +16,7 @@ mod ocr;
 mod print;
 mod scanner;
 mod settings;
+mod single_instance;
 mod updater;
 mod viewer;
 
@@ -170,6 +171,17 @@ fn dispatch_open_path(async_app: AsyncApp, handle: WindowHandle<ViewRsApp>, path
 fn main() {
     env_logger::init();
     let initial_path: Option<PathBuf> = env::args_os().nth(1).map(PathBuf::from);
+    let startup_settings_early = settings::load_settings();
+    #[cfg(not(target_os = "macos"))]
+    let single_instance_server = if startup_settings_early.single_instance {
+        if single_instance::try_forward_to_existing(initial_path.as_deref()) {
+            return;
+        }
+        single_instance::start_server()
+    } else {
+        None
+    };
+
     let bridge = Rc::new(RefCell::new(OpenUrlBridge {
         pending: VecDeque::new(),
         target: None,
@@ -241,6 +253,32 @@ fn main() {
                         window.activate_window();
                     });
                     cx.update(|cx| cx.activate(true));
+                }
+                #[cfg(not(target_os = "macos"))]
+                if let Some(server) = single_instance_server {
+                    cx.spawn(async move |cx: &mut AsyncApp| {
+                        loop {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(100))
+                                .await;
+                            loop {
+                                match server.receiver.try_recv() {
+                                    Ok(maybe_path) => {
+                                        let _ = handle.update(cx, |app, window, cx| {
+                                            if let Some(path) = maybe_path {
+                                                app.open_path(&path, window, cx);
+                                            }
+                                            window.activate_window();
+                                        });
+                                        cx.update(|cx| cx.activate(true));
+                                    }
+                                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                                }
+                            }
+                        }
+                    })
+                    .detach();
                 }
             }
             Err(err) => log::error!("打开 ViewRS 主窗口失败：{err}"),

@@ -477,6 +477,8 @@ pub struct AppSettings {
     pub saved_window_bounds: Option<SavedWindowBounds>,
     /// 启动后延迟 1 分钟静默自动检查更新。
     pub auto_check_updates: bool,
+    /// 单实例运行（默认关闭；开启后再次打开图片复用已有窗口，重启生效）。
+    pub single_instance: bool,
     /// 界面语言偏好（默认跟随系统）。
     pub language: LanguagePref,
 }
@@ -507,6 +509,7 @@ impl Default for AppSettings {
             startup_window_mode: StartupWindowMode::Remember,
             saved_window_bounds: None,
             auto_check_updates: true,
+            single_instance: false,
             language: LanguagePref::Auto,
         }
     }
@@ -598,6 +601,7 @@ impl AppSettings {
              startup_window_mode={}\n\
              window_bounds={}\n\
              auto_check_updates={}\n\
+             single_instance={}\n\
              language={}\n",
             self.dark_theme,
             self.show_checkerboard,
@@ -622,6 +626,7 @@ impl AppSettings {
             self.startup_window_mode.as_key(),
             saved_bounds,
             self.auto_check_updates,
+            self.single_instance,
             self.language.as_key(),
         )
     }
@@ -780,6 +785,11 @@ impl AppSettings {
                         s.auto_check_updates = b;
                     }
                 }
+                "single_instance" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        s.single_instance = b;
+                    }
+                }
                 "language" => {
                     if let Some(lang) = LanguagePref::from_key(val) {
                         s.language = lang;
@@ -883,6 +893,7 @@ mod tests {
                 maximized: false,
             }),
             auto_check_updates: false,
+            single_instance: true,
             language: LanguagePref::JaJp,
         };
         let ini = custom.to_ini();
@@ -928,5 +939,6 @@ mod tests {
         assert_eq!(parsed.wheel_zoom_percent, 5);
         assert_eq!(parsed.filmstrip_count, 25);
         assert!(parsed.dark_theme);
+        assert!(!parsed.single_instance);
     }
 }
