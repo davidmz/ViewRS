@@ -41,12 +41,16 @@ actions!(
         Escape,
         /// 将当前图片像素复制到系统剪贴板。
         CopyImage,
+        /// 全选当前实况文本（OCR）识别出的全部文字（Ctrl/Cmd+A）。
+        SelectAllText,
         /// 打印当前图片（调用跨平台 `src/print.rs` 原生打印）。
         PrintImage,
         /// 将当前图片移入系统回收站 / 废纸篓。
         TrashImage,
         /// 切换右上角 EXIF 信息浮层。
         ToggleInfo,
+        /// 切换右侧原生 OCR 文字识别面板（O）。
+        RunOcr,
         /// 切换透明背景棋盘格显示。
         ToggleCheckerboard,
         /// 切换暗色画布 / 浅色画廊底主题。
@@ -98,6 +102,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new(sec!("o"), OpenFile, context),
         KeyBinding::new(sec!("shift-o"), OpenFolder, context),
         KeyBinding::new(sec!("c"), CopyImage, context),
+        KeyBinding::new(sec!("a"), SelectAllText, context),
         KeyBinding::new(sec!("p"), PrintImage, context),
         // 翻图与跳转
         KeyBinding::new("left", PrevImage, context),
@@ -135,6 +140,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("delete", TrashImage, context),
         KeyBinding::new("i", ToggleInfo, context),
         KeyBinding::new("alt-enter", ToggleInfo, context),
+        KeyBinding::new("o", RunOcr, context),
         KeyBinding::new("t", ToggleCheckerboard, context),
         KeyBinding::new("l", ToggleTheme, context),
         KeyBinding::new("g", ToggleFilmstrip, context),

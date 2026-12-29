@@ -34,9 +34,11 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "associate"; Description: "将 ViewRS 添加到 Windows 图片右键「打开方式」菜单"; GroupDescription: "文件关联："
+Name: "thumbnails"; Description: "在 Windows 资源管理器中为 JXL / SVGZ / TGA / PNM / QOI / ICO / 超大 TIFF 提供缩略图预览（可选，仅补全空缺）"; GroupDescription: "系统集成："; Flags: unchecked
 
 [Files]
 Source: "..\..\target\release\viewrs.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\crates\viewrs-thumb\target\release\viewrs_thumb.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.en.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.zh-TW.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -73,8 +75,12 @@ Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; Va
 Root: HKA; Subkey: "Software\Classes\Applications\viewrs.exe\SupportedTypes"; ValueType: string; ValueName: ".jxl"; ValueData: ""; Tasks: associate
 
 [Run]
+Filename: "{sys}\regsvr32.exe"; Parameters: "/s ""{app}\viewrs_thumb.dll"""; Flags: runhidden waituntilterminated; Tasks: thumbnails
 Filename: "{app}\viewrs.exe"; Description: "{cm:LaunchProgram,ViewRS}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\viewrs.exe"; Flags: nowait; Check: IsAutoUpdateRelaunch
+
+[UninstallRun]
+Filename: "{sys}\regsvr32.exe"; Parameters: "/s /u ""{app}\viewrs_thumb.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregisterViewRSThumb"
 
 [Code]
 function IsAutoUpdateRelaunch: Boolean;

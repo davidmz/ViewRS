@@ -443,6 +443,8 @@ pub struct AppSettings {
     pub filmstrip_count: u8,
     /// 幻灯片自动切换间隔（秒）。
     pub slideshow_interval_secs: u64,
+    /// 启动幻灯片时是否自动进入全屏并隐藏主界面（标准沉浸式放映，默认 `true`）。
+    pub slideshow_fullscreen: bool,
     /// 翻图到达首尾时是否循环切换。
     pub loop_navigation: bool,
     /// 目录内图片排序依据（名称 / 修改日期 / 创建日期 / 大小 / 扩展名）。
@@ -489,6 +491,7 @@ impl Default for AppSettings {
             show_filmstrip: false,
             filmstrip_count: 7,
             slideshow_interval_secs: 3,
+            slideshow_fullscreen: true,
             loop_navigation: true,
             sort_field: SortField::Name,
             sort_ascending: true,
@@ -579,6 +582,7 @@ impl AppSettings {
              show_filmstrip={}\n\
              filmstrip_count={}\n\
              slideshow_interval_secs={}\n\
+             slideshow_fullscreen={}\n\
              loop_navigation={}\n\
              sort_field={}\n\
              sort_ascending={}\n\
@@ -602,6 +606,7 @@ impl AppSettings {
             self.show_filmstrip,
             self.filmstrip_count,
             self.slideshow_interval_secs,
+            self.slideshow_fullscreen,
             self.loop_navigation,
             self.sort_field.as_key(),
             self.sort_ascending,
@@ -662,6 +667,11 @@ impl AppSettings {
                 "slideshow_interval_secs" => {
                     if let Ok(n) = val.parse::<u64>() {
                         s.slideshow_interval_secs = n.clamp(1, 60);
+                    }
+                }
+                "slideshow_fullscreen" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        s.slideshow_fullscreen = b;
                     }
                 }
                 "loop_navigation" => {
@@ -972,6 +982,7 @@ mod tests {
             show_filmstrip: true,
             filmstrip_count: 9,
             slideshow_interval_secs: 8,
+            slideshow_fullscreen: false,
             loop_navigation: false,
             sort_field: SortField::Modified,
             sort_ascending: false,
@@ -1033,9 +1044,10 @@ mod tests {
     #[test]
     fn invalid_values_fall_back_safely() {
         let parsed = AppSettings::from_ini(
-            "slideshow_interval_secs=999\nwheel_zoom_percent=1\nfilmstrip_count=99\nunknown=abc\n",
+            "slideshow_interval_secs=999\nslideshow_fullscreen=notabool\nwheel_zoom_percent=1\nfilmstrip_count=99\nunknown=abc\n",
         );
         assert_eq!(parsed.slideshow_interval_secs, 60);
+        assert!(parsed.slideshow_fullscreen);
         assert_eq!(parsed.wheel_zoom_percent, 5);
         assert_eq!(parsed.filmstrip_count, 25);
         assert!(parsed.dark_theme);

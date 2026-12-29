@@ -21,12 +21,13 @@ impl ViewRsApp {
     /// 在后台异步解码高清原图（上限 16384px / 36MP）并原地无缝替换；
     /// 当缩回适应窗口（`FitMode::FitWindow`）或缩回代理分辨率以内时，立即切回保留的 `2048px` 代理并释放巨型 CPU+GPU 纹理。
     pub(super) fn maybe_upgrade_proxy_to_full(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.display_scale_factor = window.scale_factor().max(1.0);
         let Some(image) = self.current_image.as_ref() else {
             return;
         };
-        let scale_factor = window.scale_factor().max(1.0);
+        // `viewport.zoom()` 现已定义为物理屏幕像素与原图像素之比（1.0 = 真 1:1 物理像素），无需再乘 `scale_factor`。
         let rendered_phys_longest =
-            (image.orig_width.max(image.orig_height) as f32) * self.viewport.zoom() * scale_factor;
+            (image.orig_width.max(image.orig_height) as f32) * self.viewport.zoom();
         let in_fit_mode = self.viewport.mode() == FitMode::FitWindow;
 
         if !image.is_proxy {
@@ -35,7 +36,7 @@ impl ViewRsApp {
             const DOWNGRADE_MIN_BYTES: usize = 32 * 1024 * 1024;
             if self.zoom_anim.is_none()
                 && image.animation.is_none()
-                && image.estimated_bytes() > DOWNGRADE_MIN_BYTES
+                && (image.estimated_bytes() > DOWNGRADE_MIN_BYTES || image.strips.is_some())
             {
                 let cached_proxy = self.upgraded_from_proxy.as_ref().cloned().or_else(|| {
                     self.files
@@ -47,6 +48,7 @@ impl ViewRsApp {
                     let proxy_longest = proxy.width.max(proxy.height) as f32;
                     if in_fit_mode || rendered_phys_longest <= proxy_longest * 0.95 {
                         self.upgraded_from_proxy = None;
+                        self.clear_active_strip_tiles(cx);
                         let old = self.current_image.replace(proxy);
                         self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
                         cx.notify();
@@ -119,10 +121,11 @@ impl ViewRsApp {
 
     fn enter_frameless_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
+        self.display_scale_factor = window.scale_factor().max(1.0);
         let Some(image) = self.current_image.as_ref() else {
             return;
         };
-        let (orig_w, orig_h) = (image.orig_width as f32, image.orig_height as f32);
+        let (orig_w, orig_h) = self.image_logical_size(image);
         let was_fullscreen = window.is_fullscreen();
         let was_maximized = window.is_maximized();
         if was_fullscreen {
@@ -188,10 +191,10 @@ impl ViewRsApp {
         let locale = self.locale();
         self.show_toast(
             locale.pick(
-                "无边框贴图 · 拖动移动，按 Esc 退出",
-                "無邊框貼圖 · 拖曳移動，按 Esc 退出",
-                "Frameless Fit · Drag to move, Esc to exit",
-                "枠なしフィット · ドラッグで移動、Esc で終了",
+                "无边框贴图 · Esc 退出",
+                "無邊框貼圖 · Esc 退出",
+                "Frameless Fit · Esc to exit",
+                "枠なしフィット · Esc で終了",
             ),
             true,
             cx,
@@ -199,7 +202,12 @@ impl ViewRsApp {
         cx.notify();
     }
 
-    fn exit_frameless_fit(&mut self, window: &mut Window, show_hint: bool, cx: &mut Context<Self>) {
+    pub(super) fn exit_frameless_fit(
+        &mut self,
+        window: &mut Window,
+        show_hint: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.frameless_fit_mode {
             return;
         }
@@ -223,12 +231,9 @@ impl ViewRsApp {
             self.viewport_size = self.stage_size(window);
         }
         if let Some(image) = self.current_image.as_ref() {
-            self.viewport.reset_fit(
-                image.orig_width as f32,
-                image.orig_height as f32,
-                self.viewport_size.0,
-                self.viewport_size.1,
-            );
+            let (img_w, img_h) = self.image_logical_size(image);
+            self.viewport
+                .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
         }
         if show_hint {
             let locale = self.locale();
@@ -311,13 +316,10 @@ impl ViewRsApp {
                     }
                     let stage = app.stage_size(window);
                     app.viewport_size = stage;
+                    app.display_scale_factor = window.scale_factor().max(1.0);
                     if let Some(image) = app.current_image.as_ref() {
-                        app.viewport.reset_fit(
-                            image.orig_width as f32,
-                            image.orig_height as f32,
-                            stage.0,
-                            stage.1,
-                        );
+                        let (img_w, img_h) = app.image_logical_size(image);
+                        app.viewport.reset_fit(img_w, img_h, stage.0, stage.1);
                     }
                     cx.notify();
                 });
@@ -353,13 +355,10 @@ impl ViewRsApp {
                         }
                         window.resize(gpui::size(px(target_w), px(target_h)));
                         app.viewport_size = (target_w, target_h);
+                        app.display_scale_factor = window.scale_factor().max(1.0);
                         if let Some(image) = app.current_image.as_ref() {
-                            app.viewport.reset_fit(
-                                image.orig_width as f32,
-                                image.orig_height as f32,
-                                target_w,
-                                target_h,
-                            );
+                            let (img_w, img_h) = app.image_logical_size(image);
+                            app.viewport.reset_fit(img_w, img_h, target_w, target_h);
                         }
                         cx.notify();
                     });
@@ -427,6 +426,7 @@ impl ViewRsApp {
 
     pub(super) fn set_fit_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
+        self.display_scale_factor = window.scale_factor().max(1.0);
         if self.frameless_fit_mode {
             self.exit_frameless_fit(window, false, cx);
             return;
@@ -440,18 +440,16 @@ impl ViewRsApp {
             self.viewport.pan_x(),
             self.viewport.pan_y(),
         );
-        self.viewport.reset_fit(
-            image.orig_width as f32,
-            image.orig_height as f32,
-            self.viewport_size.0,
-            self.viewport_size.1,
-        );
+        let (img_w, img_h) = self.image_logical_size(image);
+        self.viewport
+            .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
         self.animate_zoom_from(from_zoom, from_pan_x, from_pan_y, cx);
         cx.notify();
     }
 
     pub(super) fn set_actual_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
+        self.display_scale_factor = window.scale_factor().max(1.0);
         if self.frameless_fit_mode {
             self.exit_frameless_fit(window, false, cx);
         }
@@ -464,7 +462,7 @@ impl ViewRsApp {
             self.viewport.pan_x(),
             self.viewport.pan_y(),
         );
-        let (orig_w, orig_h) = (image.orig_width as f32, image.orig_height as f32);
+        let (orig_w, orig_h) = self.image_logical_size(image);
         self.viewport
             .reset_fit(orig_w, orig_h, self.viewport_size.0, self.viewport_size.1);
         self.viewport.toggle_fit_or_actual(
@@ -493,18 +491,15 @@ impl ViewRsApp {
             self.viewport.pan_x(),
             self.viewport.pan_y(),
         );
+        let (img_w, img_h) = self.image_logical_size(image);
         match self.viewport.mode() {
             FitMode::ActualSize => {
                 self.enter_frameless_fit(window, cx);
                 return;
             }
             FitMode::Manual => {
-                self.viewport.reset_fit(
-                    image.orig_width as f32,
-                    image.orig_height as f32,
-                    self.viewport_size.0,
-                    self.viewport_size.1,
-                );
+                self.viewport
+                    .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
                 self.animate_zoom_from(from_zoom, from_pan_x, from_pan_y, cx);
                 let locale = self.locale();
                 self.show_toast(
@@ -523,8 +518,8 @@ impl ViewRsApp {
             FitMode::FitWindow => {}
         }
         self.viewport.toggle_fit_or_actual(
-            image.orig_width as f32,
-            image.orig_height as f32,
+            img_w,
+            img_h,
             self.viewport_size.0,
             self.viewport_size.1,
         );
@@ -533,10 +528,10 @@ impl ViewRsApp {
         let locale = self.locale();
         self.show_toast(
             locale.pick(
-                "实际尺寸 1:1 · 再点进入无边框贴图",
-                "實際尺寸 1:1 · 再點進入無邊框貼圖",
-                "Actual Size 1:1 · Click again for Frameless Fit",
-                "等倍 1:1 · もう一度押すと枠なしフィット",
+                "实际尺寸 1:1",
+                "實際尺寸 1:1",
+                "Actual Size 1:1",
+                "等倍 1:1",
             ),
             false,
             cx,
@@ -561,11 +556,12 @@ impl ViewRsApp {
             self.viewport.pan_x(),
             self.viewport.pan_y(),
         );
+        let (img_w, img_h) = self.image_logical_size(image);
         self.viewport.toggle_fit_or_actual_at(
             cursor_x,
             cursor_y,
-            image.orig_width as f32,
-            image.orig_height as f32,
+            img_w,
+            img_h,
             self.viewport_size.0,
             self.viewport_size.1,
         );
@@ -595,12 +591,13 @@ impl ViewRsApp {
             );
         }
         let (view_w, view_h) = self.viewport_size;
+        let (img_w, img_h) = self.image_logical_size(image);
         self.viewport.zoom_at(
             factor,
             view_w * 0.5,
             view_h * 0.5,
-            image.orig_width as f32,
-            image.orig_height as f32,
+            img_w,
+            img_h,
             view_w,
             view_h,
         );
@@ -613,19 +610,7 @@ impl ViewRsApp {
     pub(super) fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
         if self.slideshow_active {
-            self.slideshow_active = false;
-            self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
-            let locale = self.locale();
-            self.show_toast_with_duration(
-                locale.pick(
-                    "已停止幻灯片",
-                    "已停止投影片",
-                    "Slideshow stopped",
-                    "スライドショーを停止しました",
-                ),
-                Duration::from_millis(650),
-                cx,
-            );
+            self.stop_slideshow(window, cx, true);
             return;
         }
         if self.show_print_dialog {
@@ -674,6 +659,15 @@ impl ViewRsApp {
             self.mark_active();
             window.toggle_fullscreen();
             cx.notify();
+            return;
+        }
+        if self.show_ocr_panel {
+            if self.has_ocr_selection_to_copy() {
+                self.clear_ocr_selection();
+                cx.notify();
+            } else {
+                self.close_ocr_panel(cx);
+            }
             return;
         }
         if self.show_info {
@@ -739,12 +733,13 @@ impl ViewRsApp {
         let factor = (1.0 + event.delta).clamp(0.5, 2.0);
         let stage_cursor_y =
             (f32::from(event.position.y) - stage_top).clamp(0.0, self.viewport_size.1);
+        let (img_w, img_h) = self.image_logical_size(image);
         self.viewport.zoom_at(
             factor,
             f32::from(event.position.x),
             stage_cursor_y,
-            image.orig_width as f32,
-            image.orig_height as f32,
+            img_w,
+            img_h,
             self.viewport_size.0,
             self.viewport_size.1,
         );
@@ -818,12 +813,13 @@ impl ViewRsApp {
         };
         let stage_cursor_y =
             (f32::from(event.position.y) - stage_top).clamp(0.0, self.viewport_size.1);
+        let (img_w, img_h) = self.image_logical_size(image);
         self.viewport.zoom_at(
             factor,
             f32::from(event.position.x),
             stage_cursor_y,
-            image.orig_width as f32,
-            image.orig_height as f32,
+            img_w,
+            img_h,
             self.viewport_size.0,
             self.viewport_size.1,
         );
@@ -892,8 +888,9 @@ impl ViewRsApp {
         drag_mode
             && !self.has_modal_dialog()
             && self.current_image.as_ref().is_some_and(|img| {
-                let draw_w = img.orig_width as f32 * self.viewport.zoom();
-                let draw_h = img.orig_height as f32 * self.viewport.zoom();
+                let (img_w, img_h) = self.image_logical_size(img);
+                let draw_w = img_w * self.viewport.zoom();
+                let draw_h = img_h * self.viewport.zoom();
                 draw_w <= self.viewport_size.0 + 1.0 && draw_h <= self.viewport_size.1 + 1.0
             })
     }
@@ -903,8 +900,9 @@ impl ViewRsApp {
             return self.current_image.is_some();
         }
         self.current_image.as_ref().is_some_and(|img| {
-            let draw_w = img.orig_width as f32 * self.viewport.zoom();
-            let draw_h = img.orig_height as f32 * self.viewport.zoom();
+            let (img_w, img_h) = self.image_logical_size(img);
+            let draw_w = img_w * self.viewport.zoom();
+            let draw_h = img_h * self.viewport.zoom();
             draw_w > self.viewport_size.0 + 0.5 || draw_h > self.viewport_size.1 + 0.5
         })
     }
@@ -1029,7 +1027,7 @@ impl ViewRsApp {
                 self.last_mouse_pos,
                 self.current_image
                     .as_ref()
-                    .map(|img| (img.orig_width as f32, img.orig_height as f32)),
+                    .map(|img| self.image_logical_size(img)),
             )
         {
             self.mark_active();
@@ -1046,6 +1044,26 @@ impl ViewRsApp {
             );
             self.last_mouse_pos = Some(event.position);
             cx.notify();
+            return;
+        }
+
+        // 幻灯片沉浸模式下：指针移动 >= 5px 仅唤醒底部极简控制胶囊，绝不唤醒主工具栏。
+        if self.slideshow_active {
+            if !self.slideshow_hud_visible && !self.has_modal_dialog() {
+                let anchor = *self.chrome_wake_anchor.get_or_insert(event.position);
+                let dx = f32::from(event.position.x - anchor.x);
+                let dy = f32::from(event.position.y - anchor.y);
+                if dx.hypot(dy) < CHROME_WAKE_DEADZONE_PX {
+                    self.last_mouse_pos = Some(event.position);
+                    return;
+                }
+                self.chrome_wake_anchor = None;
+            }
+            self.last_activity = Instant::now();
+            if !self.has_modal_dialog() {
+                self.wake_slideshow_hud(cx);
+            }
+            self.last_mouse_pos = Some(event.position);
             return;
         }
 

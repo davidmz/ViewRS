@@ -16,9 +16,9 @@ use super::widgets::build_tooltip;
 use crate::actions::{
     ActualSize, ConfirmDialog, CopyImage, Escape, FirstImage, FitWindow, LastImage, NextImage,
     OpenAssociations, OpenEditor, OpenExport, OpenExternalEditor, OpenFile, OpenFolder, PrevImage,
-    PrintImage, RenameFile, RotateCcw, RotateCw, ToggleAlwaysOnTop, ToggleAnimation,
-    ToggleCheckerboard, ToggleFilmstrip, ToggleFramelessFit, ToggleFullscreen, ToggleInfo,
-    ToggleSlideshow, ToggleTheme, TrashImage, ZoomIn, ZoomOut,
+    PrintImage, RenameFile, RotateCcw, RotateCw, RunOcr, SelectAllText, ToggleAlwaysOnTop,
+    ToggleAnimation, ToggleCheckerboard, ToggleFilmstrip, ToggleFramelessFit, ToggleFullscreen,
+    ToggleInfo, ToggleSlideshow, ToggleTheme, TrashImage, ZoomIn, ZoomOut,
 };
 use crate::cache::THUMBNAIL_MAX_EDGE;
 use crate::decoder::Rotation;
@@ -221,17 +221,18 @@ impl Render for ViewRsApp {
         let palette = self.theme.palette();
         let is_fullscreen = window.is_fullscreen();
         let reduce_motion = cx.reduce_motion();
-        let canvas_bg = if is_fullscreen {
+        let canvas_bg = if is_fullscreen || self.slideshow_active {
             0x000000
         } else {
             palette.canvas_bg
         };
 
-        if self.settings.toolbar_disabled() || self.frameless_fit_mode {
+        if self.settings.toolbar_disabled() || self.frameless_fit_mode || self.slideshow_active {
             self.chrome_visible = false;
         } else if let Some(timeout) = self.settings.toolbar_hide_timeout() {
             if self.current_image.is_some()
                 && !self.show_info
+                && !self.show_ocr_panel
                 && !self.has_modal_dialog()
                 && !self.is_dragging
                 && !self.chrome_hovered
@@ -269,6 +270,7 @@ impl Render for ViewRsApp {
         let want_nav_buttons = self.files.len() > 1
             && !self.has_modal_dialog()
             && !self.frameless_fit_mode
+            && !self.slideshow_active
             && !self.settings.nav_buttons_disabled()
             && (nav_timeout.is_none() || self.nav_buttons_visible);
         self.nav_fade.set_target(
@@ -284,6 +286,21 @@ impl Render for ViewRsApp {
             self.nav_hovered = false;
         }
 
+        let want_slideshow_hud =
+            self.slideshow_active && !self.has_modal_dialog() && self.slideshow_hud_visible;
+        self.slideshow_hud_fade.set_target(
+            if want_slideshow_hud { 1.0 } else { 0.0 },
+            CHROME_REVEAL_MS,
+            CHROME_HIDE_MS,
+            reduce_motion,
+        );
+        if self.slideshow_hud_fade.advance(reduce_motion) {
+            window.request_animation_frame();
+        }
+        if !self.slideshow_hud_fade.is_visible() {
+            self.slideshow_hud_hovered = false;
+        }
+
         let want_info = self.show_info && self.metadata.is_some();
         self.info_fade.set_target(
             if want_info { 1.0 } else { 0.0 },
@@ -295,10 +312,16 @@ impl Render for ViewRsApp {
             window.request_animation_frame();
         }
 
+        let cur_scale = window.scale_factor().max(1.0);
+        let scale_changed = (cur_scale - self.display_scale_factor).abs() > 0.001;
+        if scale_changed {
+            self.display_scale_factor = cur_scale;
+        }
+
         if self.pending_frameless_resize && self.frameless_fit_mode {
             self.pending_frameless_resize = false;
             if let Some(image) = self.current_image.as_ref() {
-                let (orig_w, orig_h) = (image.orig_width as f32, image.orig_height as f32);
+                let (orig_w, orig_h) = self.image_logical_size(image);
                 let cur = window.viewport_size();
                 let (budget_w, budget_h) = self
                     .frameless_budget_size
@@ -316,18 +339,16 @@ impl Render for ViewRsApp {
         }
 
         let new_size = self.stage_size(window);
-        if (new_size.0 - self.viewport_size.0).abs() > 0.5
+        if scale_changed
+            || (new_size.0 - self.viewport_size.0).abs() > 0.5
             || (new_size.1 - self.viewport_size.1).abs() > 0.5
         {
             self.zoom_anim = None;
             self.viewport_size = new_size;
             if let Some(image) = self.current_image.as_ref() {
-                self.viewport.on_resize(
-                    image.orig_width as f32,
-                    image.orig_height as f32,
-                    new_size.0,
-                    new_size.1,
-                );
+                let (img_w, img_h) = self.image_logical_size(image);
+                self.viewport
+                    .on_resize(img_w, img_h, new_size.0, new_size.1);
             }
         }
         if let Some(anim) = self.zoom_anim.as_ref() {
@@ -452,7 +473,16 @@ impl Render for ViewRsApp {
             }))
             .on_action(cx.listener(|this, _: &CopyImage, _, cx| {
                 if !this.has_modal_dialog() {
-                    this.copy_current_to_clipboard(cx);
+                    if this.has_ocr_selection_to_copy() {
+                        this.copy_ocr_selection_or_all(cx);
+                    } else {
+                        this.copy_current_to_clipboard(cx);
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectAllText, _, cx| {
+                if !this.has_modal_dialog() && this.show_ocr_panel {
+                    this.select_all_ocr_text(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &PrintImage, w, cx| {
@@ -472,9 +502,15 @@ impl Render for ViewRsApp {
                 this.mark_active();
                 this.show_info = !this.show_info;
                 if this.show_info {
+                    this.show_ocr_panel = false;
                     this.ensure_metadata_details_loaded();
                 }
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &RunOcr, _, cx| {
+                if !this.has_modal_dialog() {
+                    this.toggle_ocr_panel(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleCheckerboard, _, cx| {
                 if this.has_modal_dialog() {
@@ -508,9 +544,13 @@ impl Render for ViewRsApp {
                 }
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ToggleAnimation, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleAnimation, w, cx| {
                 if !this.has_modal_dialog() {
-                    this.toggle_animation(cx);
+                    if this.slideshow_active {
+                        this.toggle_slideshow_pause(w, cx);
+                    } else {
+                        this.toggle_animation(cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenExport, _, cx| {
@@ -591,7 +631,16 @@ impl Render for ViewRsApp {
             None
         };
 
-        if let Some(image) = self.current_image.as_ref() {
+        if self.current_image.is_none() {
+            if !self.active_strip_tiles.is_empty() {
+                self.clear_active_strip_tiles(cx);
+            }
+            if self.sharp_viewport_tile.is_some() || self.sharp_viewport_pending.is_some() {
+                self.clear_sharp_viewport_tile(cx);
+            }
+        }
+
+        if let Some(image) = self.current_image.as_ref().cloned() {
             let top_inset = if self.chrome_is_overlay(is_fullscreen) {
                 0.0
             } else {
@@ -660,9 +709,10 @@ impl Render for ViewRsApp {
                             || Arc::clone(&image.render_image),
                             |frame| Arc::clone(&frame.render_image),
                         );
+                    let (img_w, img_h) = self.image_logical_size(&image);
                     (
-                        image.orig_width as f32 * self.viewport.zoom(),
-                        image.orig_height as f32 * self.viewport.zoom(),
+                        img_w * self.viewport.zoom(),
+                        img_h * self.viewport.zoom(),
                         self.viewport.pan_x(),
                         self.viewport.pan_y(),
                         // 使用唯一键 (当前索引, 旋转次数, 代理/原图标志) 避免 GPUI 复用旧布局或纹理节点。
@@ -676,14 +726,257 @@ impl Render for ViewRsApp {
                     )
                 };
 
+            let scale = self.display_scale_factor.max(1.0);
+            let frame_w = draw_w * anim_scale;
+            let frame_h = draw_h * anim_scale;
+            let win_size = window.viewport_size();
+            let stage_w = f32::from(win_size.width).max(1.0);
+            let stage_h = (f32::from(win_size.height) - top_inset - bottom_inset).max(1.0);
+            let raw_left = (stage_w - frame_w) * 0.5 + pan_x + anim_dx;
+            let raw_top = (stage_h - frame_h) * 0.5 + pan_y;
+            // 静止态将画布左上角对齐到物理整像素边界，避免高分屏 0.5px 亚像素采样造成细线/小字发虚。
+            let (snap_dx, snap_dy) = if self.zoom_anim.is_none() && transition_raw.is_none() {
+                (
+                    ((raw_left * scale).round() - raw_left * scale) / scale,
+                    ((raw_top * scale).round() - raw_top * scale) / scale,
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            let local_left = raw_left + snap_dx;
+            let local_top = raw_top + snap_dy;
+
+            let active_strips = if self.loading_preview.is_none() && image.animation.is_none() {
+                image.strips.as_ref().cloned()
+            } else {
+                None
+            };
+
+            let mut visible_strip_draws: Vec<(f32, f32, f32, f32, Arc<gpui::RenderImage>)> =
+                Vec::new();
+            let mut render_with_strips = false;
+            if let Some(ref strips) = active_strips {
+                const MAX_ACTIVE_STRIPS: usize = 4;
+                let mut visible_indices: Vec<(usize, f32, f32, f32, f32)> = Vec::new();
+                if self.zoom_anim.is_none() {
+                    let margin = 128.0_f32;
+                    match strips.orientation {
+                        crate::decoder::StripOrientation::Vertical => {
+                            let max_y_phys = (frame_h * scale).ceil();
+                            for (idx, tile) in strips.tiles.iter().enumerate() {
+                                let y0 = ((tile.offset_ratio * frame_h) * scale).floor() / scale;
+                                let y1 = (((tile.offset_ratio + tile.span_ratio) * frame_h)
+                                    * scale)
+                                    .ceil()
+                                    .min(max_y_phys)
+                                    / scale;
+                                let th = (y1 - y0).max(1.0 / scale);
+                                let vis_top = local_top + y0;
+                                let vis_bottom = vis_top + th;
+                                if vis_bottom >= -margin && vis_top <= stage_h + margin {
+                                    visible_indices.push((idx, 0.0, y0, frame_w, th));
+                                }
+                            }
+                        }
+                        crate::decoder::StripOrientation::Horizontal => {
+                            let max_x_phys = (frame_w * scale).ceil();
+                            for (idx, tile) in strips.tiles.iter().enumerate() {
+                                let x0 = ((tile.offset_ratio * frame_w) * scale).floor() / scale;
+                                let x1 = (((tile.offset_ratio + tile.span_ratio) * frame_w)
+                                    * scale)
+                                    .ceil()
+                                    .min(max_x_phys)
+                                    / scale;
+                                let tw = (x1 - x0).max(1.0 / scale);
+                                let vis_left = local_left + x0;
+                                let vis_right = vis_left + tw;
+                                if vis_right >= -margin && vis_left <= stage_w + margin {
+                                    visible_indices.push((idx, x0, 0.0, tw, frame_h));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 仅当缩放动画结束且当前屏幕仅覆盖 1~4 片时才启用高清切片；
+                // 远景缩小或缩放动画中间帧统一用单张轻量总览图，杜绝单帧批量上传 40+ 纹理撑爆 D3D11 驱动池。
+                if !visible_indices.is_empty() && visible_indices.len() <= MAX_ACTIVE_STRIPS {
+                    render_with_strips = true;
+                    let src_ptr = Arc::as_ptr(strips) as usize;
+                    if self.active_strip_source != Some(src_ptr) {
+                        self.clear_active_strip_tiles(cx);
+                        self.active_strip_source = Some(src_ptr);
+                    }
+                    let stale_keys: Vec<usize> = self
+                        .active_strip_tiles
+                        .keys()
+                        .copied()
+                        .filter(|k| !visible_indices.iter().any(|(vi, ..)| vi == k))
+                        .collect();
+                    for k in stale_keys {
+                        if let Some(old_tile) = self.active_strip_tiles.remove(&k) {
+                            cx.drop_image(old_tile, None);
+                        }
+                    }
+                    for (idx, x, y, w, h) in visible_indices {
+                        let render_tile = self
+                            .active_strip_tiles
+                            .entry(idx)
+                            .or_insert_with(|| strips.tiles[idx].materialize());
+                        visible_strip_draws.push((x, y, w, h, Arc::clone(render_tile)));
+                    }
+                } else if !self.active_strip_tiles.is_empty() {
+                    self.clear_active_strip_tiles(cx);
+                }
+            } else if !self.active_strip_tiles.is_empty() {
+                self.clear_active_strip_tiles(cx);
+            }
+
+            // 放大 > 105% 静止时调度后台 SIMD `CatmullRom` 双三次视口锐化层，消除 GPUI 2×2 双线性发虚。
+            let mut sharp_overlay_draw: Option<(f32, f32, f32, f32, Arc<gpui::RenderImage>)> = None;
+            let want_sharp_pass = self.loading_preview.is_none()
+                && image.animation.is_none()
+                && !image.is_proxy
+                && self.zoom_anim.is_none()
+                && transition_raw.is_none()
+                && !self.is_dragging
+                && self.viewport.zoom() > 1.05;
+            if want_sharp_pass {
+                let vis_l = local_left.max(0.0);
+                let vis_t = local_top.max(0.0);
+                let vis_r = (local_left + frame_w).min(stage_w);
+                let vis_b = (local_top + frame_h).min(stage_h);
+                let sharp_dims = if vis_r - vis_l >= 4.0 && vis_b - vis_t >= 4.0 {
+                    let frame_w_phys_f = (frame_w * scale).max(1.0);
+                    let frame_h_phys_f = (frame_h * scale).max(1.0);
+                    let rel_l_phys = ((vis_l - local_left) * scale).floor().max(0.0);
+                    let rel_t_phys = ((vis_t - local_top) * scale).floor().max(0.0);
+                    let rel_r_phys = ((vis_r - local_left) * scale)
+                        .ceil()
+                        .min(frame_w_phys_f.ceil());
+                    let rel_b_phys = ((vis_b - local_top) * scale)
+                        .ceil()
+                        .min(frame_h_phys_f.ceil());
+                    let raw_dst_w = (rel_r_phys - rel_l_phys).round();
+                    let raw_dst_h = (rel_b_phys - rel_t_phys).round();
+                    if (1.0..=4096.0).contains(&raw_dst_w) && (1.0..=4096.0).contains(&raw_dst_h) {
+                        Some((
+                            frame_w_phys_f,
+                            frame_h_phys_f,
+                            rel_l_phys,
+                            rel_t_phys,
+                            raw_dst_w as u32,
+                            raw_dst_h as u32,
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some((
+                    frame_w_phys_f,
+                    frame_h_phys_f,
+                    rel_l_phys,
+                    rel_t_phys,
+                    dst_w,
+                    dst_h,
+                )) = sharp_dims
+                {
+                    let key = super::SharpViewportKey {
+                        image_ptr: Arc::as_ptr(&image) as usize,
+                        rotation_turns: self.rotation_turns % 4,
+                        frame_w_phys: frame_w_phys_f.round() as i32,
+                        frame_h_phys: frame_h_phys_f.round() as i32,
+                        rel_l_phys: rel_l_phys as i32,
+                        rel_t_phys: rel_t_phys as i32,
+                        dst_w,
+                        dst_h,
+                    };
+                    if let Some((cached_key, cached_tile)) = self.sharp_viewport_tile.as_ref()
+                        && *cached_key == key
+                    {
+                        sharp_overlay_draw = Some((
+                            rel_l_phys / scale,
+                            rel_t_phys / scale,
+                            dst_w as f32 / scale,
+                            dst_h as f32 / scale,
+                            Arc::clone(cached_tile),
+                        ));
+                    } else {
+                        if let Some((_, old_tile)) = self.sharp_viewport_tile.take() {
+                            cx.drop_image(old_tile, None);
+                        }
+                        if self.sharp_viewport_pending != Some(key) {
+                            self.sharp_viewport_pending = Some(key);
+                            self.sharp_viewport_gen = self.sharp_viewport_gen.wrapping_add(1);
+                            let expected_gen = self.sharp_viewport_gen;
+                            let img_for_task = Arc::clone(&image);
+                            let uv = (
+                                f64::from(rel_l_phys) / f64::from(frame_w_phys_f),
+                                f64::from(rel_t_phys) / f64::from(frame_h_phys_f),
+                                f64::from(rel_l_phys + dst_w as f32) / f64::from(frame_w_phys_f),
+                                f64::from(rel_t_phys + dst_h as f32) / f64::from(frame_h_phys_f),
+                            );
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(45))
+                                    .await;
+                                let still_valid = this
+                                    .update(cx, |app, _| app.sharp_viewport_gen == expected_gen)
+                                    .unwrap_or(false);
+                                if !still_valid {
+                                    return;
+                                }
+                                let computed = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        crate::decoder::render_sharp_viewport_bgra(
+                                            &img_for_task,
+                                            uv,
+                                            dst_w,
+                                            dst_h,
+                                        )
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |app, cx| {
+                                    if app.sharp_viewport_gen != expected_gen {
+                                        if let Some(stale) = computed {
+                                            cx.drop_image(stale, None);
+                                        }
+                                        return;
+                                    }
+                                    app.sharp_viewport_pending = None;
+                                    if let Some(tile) = computed {
+                                        if let Some((_, prev)) =
+                                            app.sharp_viewport_tile.replace((key, tile))
+                                        {
+                                            cx.drop_image(prev, None);
+                                        }
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                    }
+                } else if self.sharp_viewport_tile.is_some()
+                    || self.sharp_viewport_pending.is_some()
+                {
+                    self.clear_sharp_viewport_tile(cx);
+                }
+            } else if self.sharp_viewport_tile.is_some() || self.sharp_viewport_pending.is_some() {
+                self.clear_sharp_viewport_tile(cx);
+            }
+
             let mut frame = div()
                 .id(frame_id)
                 .relative()
                 .flex_shrink_0()
-                .left(px(pan_x + anim_dx))
-                .top(px(pan_y))
-                .w(px(draw_w * anim_scale))
-                .h(px(draw_h * anim_scale))
+                .left(px(pan_x + anim_dx + snap_dx))
+                .top(px(pan_y + snap_dy))
+                .w(px(frame_w))
+                .h(px(frame_h))
                 .opacity(anim_opacity);
 
             if self.show_checkerboard {
@@ -693,7 +986,43 @@ impl Render for ViewRsApp {
                     .border_color(rgb(palette.border_color));
             }
 
-            frame = frame.child(img(active_render_image).size_full());
+            if let Some((sx, sy, sw, sh, sharp_tile)) = sharp_overlay_draw {
+                frame = frame.child(
+                    div()
+                        .absolute()
+                        .left(px(sx))
+                        .top(px(sy))
+                        .w(px(sw))
+                        .h(px(sh))
+                        .child(img(sharp_tile).size_full()),
+                );
+            } else if render_with_strips {
+                for (x, y, w, h, render_tile) in visible_strip_draws {
+                    frame = frame.child(
+                        div()
+                            .absolute()
+                            .left(px(x))
+                            .top(px(y))
+                            .w(px(w))
+                            .h(px(h))
+                            .child(img(render_tile).size_full()),
+                    );
+                }
+            } else {
+                frame = frame.child(img(active_render_image).size_full());
+            }
+
+            if self.show_ocr_panel && !self.has_modal_dialog() {
+                let frame_left = local_left;
+                let frame_top = top_inset + local_top;
+                frame = frame.child(self.render_ocr_image_overlay(
+                    (frame_left, frame_top),
+                    frame_w,
+                    frame_h,
+                    palette,
+                    cx,
+                ));
+            }
 
             // 独立 Flex 画布舞台：pan_x / pan_y 为 0 时严格水平垂直居中，不再依赖易陈旧的绝对坐标。
             let mut stage = div()
@@ -856,8 +1185,21 @@ impl Render for ViewRsApp {
             self.filmstrip_anim_last_tick = None;
         }
 
+        if self.slideshow_active && self.slideshow_hud_fade.is_visible() && !self.has_modal_dialog()
+        {
+            canvas = canvas.child(self.render_slideshow_hud(
+                palette,
+                self.slideshow_hud_fade.value(),
+                cx,
+            ));
+        }
+
         if self.info_fade.is_visible() && self.metadata.is_some() {
             canvas = canvas.child(self.render_info_overlay(palette, self.info_fade.value(), cx));
+        }
+
+        if self.show_ocr_panel && self.ocr_loading && !self.has_modal_dialog() {
+            canvas = canvas.child(self.render_ocr_floating_bar(palette, cx));
         }
 
         if let Some(menu_pos) = self.context_menu_pos
@@ -910,13 +1252,16 @@ impl Render for ViewRsApp {
                 if let Some(ref message) = self.toast
                     && toast_opacity > 0.01
                 {
-                    let base_bottom = if !self.chrome_fade.is_visible() {
-                        14.0
-                    } else if self.show_filmstrip && self.files.len() >= 2 {
-                        112.0
-                    } else {
-                        48.0
-                    };
+                    let base_bottom =
+                        if self.slideshow_active && self.slideshow_hud_fade.is_visible() {
+                            72.0
+                        } else if !self.chrome_fade.is_visible() {
+                            14.0
+                        } else if self.show_filmstrip && self.files.len() >= 2 {
+                            112.0
+                        } else {
+                            48.0
+                        };
                     canvas = canvas.child(
                         div()
                             .id("toast-pill")

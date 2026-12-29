@@ -83,8 +83,9 @@ impl ViewRsApp {
                     }
                 }
                 if self.files.is_empty() {
-                    self.slideshow_active = false;
-                    self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
+                    if self.slideshow_active {
+                        self.stop_slideshow(window, cx, false);
+                    }
                     self.current_index = 0;
                     self.rotation_turns = 0;
                     self.load_generation = self.load_generation.wrapping_add(1);
@@ -102,9 +103,18 @@ impl ViewRsApp {
                     self.transition_start = None;
                     self.clear_transition_prev(cx);
                     self.flush_evicted_textures(cx);
-                } else if was_current {
-                    self.rotation_turns = 0;
-                    self.load_current_image(true, None, cx);
+                    self.on_image_changed_for_ocr(cx);
+                } else {
+                    if self.files.len() <= 1 && self.slideshow_active {
+                        self.stop_slideshow(window, cx, false);
+                    }
+                    if self.current_index >= self.files.len() {
+                        self.current_index = self.files.len() - 1;
+                    }
+                    if was_current {
+                        self.rotation_turns = 0;
+                        self.load_current_image(true, None, cx);
+                    }
                 }
                 if scan_was_in_flight && self.files.is_empty() {
                     let parent = path

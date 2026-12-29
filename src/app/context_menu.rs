@@ -119,9 +119,23 @@ impl ViewRsApp {
         let locale = self.locale();
         let is_fullscreen = window.is_fullscreen();
         let has_image = self.current_image.is_some();
+        let ocr_active = has_image && self.show_ocr_panel && !self.ocr_lines.is_empty();
 
-        let menu_w = 232.0_f32;
-        let est_h = if has_image { 406.0_f32 } else { 118.0_f32 };
+        let menu_w = 236.0_f32;
+        let ocr_extra_h = if ocr_active {
+            if self.ocr_languages.len() >= 2 {
+                162.0_f32
+            } else {
+                132.0_f32
+            }
+        } else {
+            0.0_f32
+        };
+        let est_h = if has_image {
+            436.0_f32 + ocr_extra_h
+        } else {
+            118.0_f32
+        };
         let vp = window.viewport_size();
         let vw = f32::from(vp.width).max(menu_w + 16.0);
         let vh = f32::from(vp.height).max(est_h + 16.0);
@@ -132,7 +146,7 @@ impl ViewRsApp {
 
         let menu_item = |id: &'static str,
                          icon: &'static str,
-                         label: &'static str,
+                         label: &str,
                          shortcut: &'static str,
                          danger: bool,
                          on_click: MenuClickHandler| {
@@ -169,7 +183,7 @@ impl ViewRsApp {
                                 .text_color(rgb(fg))
                                 .whitespace_nowrap()
                                 .truncate()
-                                .child(label),
+                                .child(label.to_owned()),
                         ),
                 );
             if !shortcut.is_empty() {
@@ -198,6 +212,10 @@ impl ViewRsApp {
             "Del",
             "Ctrl+,",
         );
+        #[cfg(target_os = "macos")]
+        let (k_copy, k_select_all) = ("⌘C", "⌘A");
+        #[cfg(not(target_os = "macos"))]
+        let (k_copy, k_select_all) = ("Ctrl+C", "Ctrl+A");
         #[cfg(target_os = "macos")]
         let copy_tip = locale.pick(
             "复制图片 (⌘C)",
@@ -255,6 +273,140 @@ impl ViewRsApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
+
+        if ocr_active {
+            let has_sel = self.has_ocr_selection_to_copy();
+            let copy_text_label = if has_sel {
+                locale.pick(
+                    "复制选中文字",
+                    "複製選取文字",
+                    "Copy Text",
+                    "選択文字をコピー",
+                )
+            } else {
+                locale.pick(
+                    "复制全部文字",
+                    "複製全部文字",
+                    "Copy All Text",
+                    "すべてコピー",
+                )
+            };
+            let copy_shortcut = if has_sel { k_copy } else { "" };
+            let join_label = if self.ocr_single_line_copy {
+                locale.pick(
+                    "按原行换行复制",
+                    "按原行換行複製",
+                    "Copy with Line Breaks",
+                    "改行を保持してコピー",
+                )
+            } else {
+                locale.pick(
+                    "合并为单行复制",
+                    "合併為單行複製",
+                    "Copy as Single Line",
+                    "1行に結合してコピー",
+                )
+            };
+
+            panel = panel
+                .child(menu_item(
+                    "ctx-ocr-copy",
+                    "icons/copy.svg",
+                    copy_text_label,
+                    copy_shortcut,
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.copy_ocr_selection_or_all(cx);
+                    })),
+                ))
+                .child(menu_item(
+                    "ctx-ocr-select-all",
+                    "icons/square.svg",
+                    locale.pick(
+                        "全选文字",
+                        "全選文字",
+                        "Select All Text",
+                        "文字をすべて選択",
+                    ),
+                    k_select_all,
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.select_all_ocr_text(cx);
+                    })),
+                ))
+                .child(menu_item(
+                    "ctx-ocr-join-mode",
+                    "icons/convert.svg",
+                    join_label,
+                    "",
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.ocr_single_line_copy = !this.ocr_single_line_copy;
+                        let msg = if this.ocr_single_line_copy {
+                            this.locale().pick(
+                                "已切换：复制时合并为单行",
+                                "已切換：複製時合併為單行",
+                                "Switched to single-line copy",
+                                "1行結合コピーに切り替えました",
+                            )
+                        } else {
+                            this.locale().pick(
+                                "已切换：复制时按原行换行",
+                                "已切換：複製時按原行換行",
+                                "Switched to multi-line copy",
+                                "改行保持コピーに切り替えました",
+                            )
+                        };
+                        this.show_toast(msg, false, cx);
+                    })),
+                ));
+
+            if self.ocr_languages.len() >= 2 {
+                let lang_cur = self
+                    .ocr_selected_lang
+                    .as_deref()
+                    .unwrap_or_else(|| locale.pick("自动", "自動", "Auto", "自動"));
+                let lang_label = match locale {
+                    Locale::ZhCn => format!("识别语言：{lang_cur}"),
+                    Locale::ZhTw => format!("辨識語言：{lang_cur}"),
+                    Locale::EnUs => format!("OCR Language: {lang_cur}"),
+                    Locale::JaJp => format!("認識言語：{lang_cur}"),
+                };
+                panel = panel.child(menu_item(
+                    "ctx-ocr-lang",
+                    "icons/settings.svg",
+                    &lang_label,
+                    "",
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.cycle_ocr_language(cx);
+                    })),
+                ));
+            }
+
+            panel = panel
+                .child(menu_item(
+                    "ctx-ocr-exit",
+                    "icons/x.svg",
+                    locale.pick(
+                        "退出文字识别",
+                        "退出文字辨識",
+                        "Exit Live Text",
+                        "文字認識を終了",
+                    ),
+                    "Esc",
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.close_ocr_panel(cx);
+                    })),
+                ))
+                .child(divider());
+        }
 
         if has_image {
             let frameless_label = if self.frameless_fit_mode {
@@ -408,11 +560,31 @@ impl ViewRsApp {
                         this.close_context_menu(cx);
                         this.show_info = !this.show_info;
                         if this.show_info {
+                            this.show_ocr_panel = false;
                             this.ensure_metadata_details_loaded();
                         }
                         cx.notify();
                     })),
-                ))
+                ));
+            if !ocr_active {
+                panel = panel.child(menu_item(
+                    "ctx-ocr",
+                    "icons/scan-text.svg",
+                    locale.pick(
+                        "识别文字 (OCR)",
+                        "辨識文字 (OCR)",
+                        "Recognize Text (OCR)",
+                        "文字認識 (OCR)",
+                    ),
+                    "O",
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.toggle_ocr_panel(cx);
+                    })),
+                ));
+            }
+            panel = panel
                 .child(menu_item(
                     "ctx-edit",
                     "icons/crop.svg",

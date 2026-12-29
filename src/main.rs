@@ -12,6 +12,7 @@ mod decoder;
 mod editor;
 mod i18n;
 mod metadata;
+mod ocr;
 mod print;
 mod scanner;
 mod settings;

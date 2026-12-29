@@ -8,6 +8,7 @@ mod editor_dialog;
 mod export_dialog;
 mod file_dialogs;
 mod motion;
+mod ocr_panel;
 mod print_dialog;
 mod render;
 mod settings_dialog;
@@ -41,6 +42,7 @@ use crate::decoder::{self, DecodedImage, Rotation};
 use crate::editor::{EditAdjustments, ExportSettings};
 use crate::i18n::Locale;
 use crate::metadata::ImageMetadata;
+use crate::ocr::{OcrLanguage, OcrLineBox};
 use crate::print;
 use crate::scanner;
 use crate::settings::{self, AppSettings, ToolbarWakeMode, TransitionMode};
@@ -49,6 +51,18 @@ use crate::viewer::Viewport;
 
 /// 打印/导出选择器每页展示的文件数量。
 const PICKER_PAGE_SIZE: usize = 200;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SharpViewportKey {
+    pub(super) image_ptr: usize,
+    pub(super) rotation_turns: u8,
+    pub(super) frame_w_phys: i32,
+    pub(super) frame_h_phys: i32,
+    pub(super) rel_l_phys: i32,
+    pub(super) rel_t_phys: i32,
+    pub(super) dst_w: u32,
+    pub(super) dst_h: u32,
+}
 
 pub struct ViewRsApp {
     focus_handle: FocusHandle,
@@ -59,6 +73,13 @@ pub struct ViewRsApp {
     displayed_path: Option<PathBuf>,
     /// 放大升级为高分辨率纹理时保留原 `2048px` 显示代理，避免被预加载挤出缓存导致缩回适应窗口时无法 0ms 回切释放。
     upgraded_from_proxy: Option<Arc<DecodedImage>>,
+    /// 当前超长图活动切片源（`Arc::as_ptr`）与视口内已物化的切片 GPU 纹理表（离屏即时 `drop_image` 回收）。
+    active_strip_source: Option<usize>,
+    active_strip_tiles: std::collections::HashMap<usize, Arc<RenderImage>>,
+    /// 放大 > 105% 静止时由后台 SIMD `CatmullRom` 生成的视口级锐化纹理（1 屏 ~8–14 MB，平移/切图即时回收）。
+    sharp_viewport_tile: Option<(SharpViewportKey, Arc<RenderImage>)>,
+    sharp_viewport_pending: Option<SharpViewportKey>,
+    sharp_viewport_gen: u64,
     loading_preview: Option<(Arc<RenderImage>, f32, f32)>,
     load_error: Option<String>,
     metadata: Option<ImageMetadata>,
@@ -71,10 +92,29 @@ pub struct ViewRsApp {
     viewport: Viewport,
     theme: ThemeMode,
     show_info: bool,
+    show_ocr_panel: bool,
+    ocr_loading: bool,
+    ocr_generation: u64,
+    ocr_lines: Vec<OcrLineBox>,
+    ocr_sel_anchor: Option<(usize, usize)>,
+    ocr_sel_focus: Option<(usize, usize)>,
+    ocr_selecting: bool,
+    ocr_single_line_copy: bool,
+    ocr_languages: Vec<OcrLanguage>,
+    ocr_selected_lang: Option<String>,
+    ocr_source_path: Option<PathBuf>,
+    ocr_source_turns: u8,
     show_checkerboard: bool,
     show_filmstrip: bool,
     slideshow_active: bool,
+    slideshow_paused: bool,
+    slideshow_entered_fullscreen: bool,
     slideshow_generation: u64,
+    slideshow_last_step: Instant,
+    slideshow_hud_visible: bool,
+    slideshow_hud_hovered: bool,
+    slideshow_hud_timer_active: bool,
+    slideshow_hud_fade: FadeState,
     chrome_visible: bool,
     chrome_hide_timer_active: bool,
     chrome_hovered: bool,
@@ -173,6 +213,7 @@ pub struct ViewRsApp {
     last_nav_dir: i8,
     last_nav_step_at: Option<Instant>,
     sort_generation: u64,
+    display_scale_factor: f32,
     always_on_top: bool,
     always_on_top_gen: Arc<AtomicU64>,
     wheel_flip_accum: f32,
@@ -202,6 +243,7 @@ impl ViewRsApp {
         let focus_handle = cx.focus_handle();
         let rename_focus = cx.focus_handle();
         let viewport_size = current_viewport_size(window);
+        let display_scale_factor = window.scale_factor().max(1.0);
         let settings = settings::load_settings();
         let theme = if settings.dark_theme {
             ThemeMode::Dark
@@ -217,6 +259,11 @@ impl ViewRsApp {
             current_image: None,
             displayed_path: None,
             upgraded_from_proxy: None,
+            active_strip_source: None,
+            active_strip_tiles: std::collections::HashMap::new(),
+            sharp_viewport_tile: None,
+            sharp_viewport_pending: None,
+            sharp_viewport_gen: 0,
             loading_preview: None,
             load_error: None,
             metadata: None,
@@ -229,10 +276,29 @@ impl ViewRsApp {
             viewport: Viewport::new(),
             theme,
             show_info: false,
+            show_ocr_panel: false,
+            ocr_loading: false,
+            ocr_generation: 0,
+            ocr_lines: Vec::new(),
+            ocr_sel_anchor: None,
+            ocr_sel_focus: None,
+            ocr_selecting: false,
+            ocr_single_line_copy: false,
+            ocr_languages: Vec::new(),
+            ocr_selected_lang: None,
+            ocr_source_path: None,
+            ocr_source_turns: 0,
             show_checkerboard: settings.show_checkerboard,
             show_filmstrip: settings.show_filmstrip,
             slideshow_active: false,
+            slideshow_paused: false,
+            slideshow_entered_fullscreen: false,
             slideshow_generation: 0,
+            slideshow_last_step: Instant::now(),
+            slideshow_hud_visible: false,
+            slideshow_hud_hovered: false,
+            slideshow_hud_timer_active: false,
+            slideshow_hud_fade: FadeState::new(0.0),
             chrome_visible: !settings.toolbar_disabled(),
             chrome_hide_timer_active: false,
             chrome_hovered: false,
@@ -339,6 +405,7 @@ impl ViewRsApp {
             last_nav_dir: 1,
             last_nav_step_at: None,
             sort_generation: 0,
+            display_scale_factor,
             always_on_top: false,
             always_on_top_gen: Arc::new(AtomicU64::new(0)),
             wheel_flip_accum: 0.0,
@@ -647,6 +714,34 @@ impl ViewRsApp {
         .detach();
     }
 
+    /// 返回图片在当前显示器 DPI 缩放下的 1:1 物理像素逻辑尺寸（`orig / scale_factor`）。
+    ///
+    /// 使 `zoom = 1.0 (100%)` 在 Windows 125%/150%/200% 缩放屏与 macOS Retina 200% 屏上均严格对应
+    /// 「1 图像素 = 1 物理屏幕像素」，消除非整数倍高分屏双线性插值模糊。
+    #[inline]
+    pub(super) fn image_logical_size(&self, image: &DecodedImage) -> (f32, f32) {
+        let scale = self.display_scale_factor.max(1.0);
+        (
+            image.orig_width as f32 / scale,
+            image.orig_height as f32 / scale,
+        )
+    }
+
+    pub(super) fn clear_active_strip_tiles(&mut self, cx: &mut Context<Self>) {
+        self.active_strip_source = None;
+        for (_, tile) in self.active_strip_tiles.drain() {
+            cx.drop_image(tile, None);
+        }
+    }
+
+    pub(super) fn clear_sharp_viewport_tile(&mut self, cx: &mut Context<Self>) {
+        self.sharp_viewport_pending = None;
+        self.sharp_viewport_gen = self.sharp_viewport_gen.wrapping_add(1);
+        if let Some((_, old_tile)) = self.sharp_viewport_tile.take() {
+            cx.drop_image(old_tile, None);
+        }
+    }
+
     fn drop_decoded_textures(image: &DecodedImage, cx: &mut Context<Self>) {
         if let Some(ref anim) = image.animation {
             for frame in &anim.frames {
@@ -707,8 +802,9 @@ impl ViewRsApp {
             return;
         }
         if let Some(image) = self.current_image.as_ref() {
-            let draw_w = image.orig_width as f32 * self.viewport.zoom();
-            let draw_h = image.orig_height as f32 * self.viewport.zoom();
+            let (img_w, img_h) = self.image_logical_size(image);
+            let draw_w = img_w * self.viewport.zoom();
+            let draw_h = img_h * self.viewport.zoom();
             self.transition_prev = Some(TransitionPrev {
                 image: Arc::clone(image),
                 draw_w,
@@ -759,12 +855,9 @@ impl ViewRsApp {
         }
         if reset_viewport {
             self.zoom_anim = None;
-            self.viewport.reset_fit(
-                decoded.orig_width as f32,
-                decoded.orig_height as f32,
-                self.viewport_size.0,
-                self.viewport_size.1,
-            );
+            let (img_w, img_h) = self.image_logical_size(&decoded);
+            self.viewport
+                .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
         }
         self.displayed_path = Some(path.clone());
         if self.show_filmstrip && !self.thumbs.contains(&path) {
@@ -797,6 +890,7 @@ impl ViewRsApp {
             self.pending_frameless_resize = true;
         }
         self.trigger_directional_preload();
+        self.on_image_changed_for_ocr(cx);
         let flush_gen = self.load_generation;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -823,6 +917,7 @@ impl ViewRsApp {
         self.load_error = Some(err.to_string());
         self.anim_generation = self.anim_generation.wrapping_add(1);
         self.anim_frame_idx = 0;
+        self.on_image_changed_for_ocr(cx);
         self.show_toast(err.to_string(), true, cx);
     }
 
@@ -853,6 +948,7 @@ impl ViewRsApp {
             self.loading_preview = None;
             self.drop_current_texture_if_replaced(old, None, cx);
             self.metadata = None;
+            self.on_image_changed_for_ocr(cx);
             self.flush_evicted_textures(cx);
             return;
         };
@@ -1096,6 +1192,9 @@ impl ViewRsApp {
             self.current_index = next;
             self.rotation_turns = 0;
             self.context_menu_pos = None;
+            if self.slideshow_active {
+                self.slideshow_last_step = Instant::now();
+            }
             self.clear_toast(cx);
             self.load_current_image(true, Some(dir), cx);
             cx.notify();
@@ -1114,6 +1213,9 @@ impl ViewRsApp {
             self.current_index = clamped;
             self.rotation_turns = 0;
             self.context_menu_pos = None;
+            if self.slideshow_active {
+                self.slideshow_last_step = Instant::now();
+            }
             self.clear_toast(cx);
             self.load_current_image(true, Some(dir), cx);
             cx.notify();
@@ -1180,6 +1282,14 @@ impl ViewRsApp {
     }
 
     fn toggle_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.slideshow_active {
+            self.stop_slideshow(window, cx, true);
+        } else {
+            self.start_slideshow(window, cx);
+        }
+    }
+
+    fn start_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.last_activity = Instant::now();
         let locale = self.locale();
         if self.files.len() <= 1 {
@@ -1195,74 +1305,251 @@ impl ViewRsApp {
             );
             return;
         }
-        self.slideshow_active = !self.slideshow_active;
-        self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
-        let generation = self.slideshow_generation;
 
-        if self.slideshow_active {
-            let secs = self.settings.slideshow_interval_secs;
-            let start_msg = match locale {
-                Locale::ZhCn => format!("幻灯片已开始 · 每 {secs} 秒切换"),
-                Locale::ZhTw => format!("投影片已開始 · 每 {secs} 秒切換"),
-                Locale::EnUs => format!("Slideshow started · Every {secs}s"),
-                Locale::JaJp => format!("スライドショー開始 · {secs}秒ごと"),
-            };
-            self.show_toast_with_duration(start_msg, Duration::from_millis(900), cx);
-            cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    let wait = this
-                        .update(cx, |app, _| app.settings.slideshow_interval())
-                        .unwrap_or(Duration::from_secs(3));
-                    cx.background_executor().timer(wait).await;
-                    let keep_going = this.update(cx, |app, cx| {
-                        if !app.slideshow_active || app.slideshow_generation != generation {
-                            return false;
-                        }
-                        if app.has_modal_dialog() {
-                            return true;
-                        }
-                        if app.files.len() > 1 {
-                            if !app.settings.loop_navigation
-                                && app.current_index + 1 >= app.files.len()
-                            {
-                                app.slideshow_active = false;
-                                let loc = app.locale();
-                                app.show_toast(
-                                    loc.pick(
-                                        "幻灯片播放完毕",
-                                        "投影片播放完畢",
-                                        "Slideshow finished",
-                                        "スライドショーが終了しました",
-                                    ),
-                                    false,
-                                    cx,
-                                );
-                                cx.notify();
-                                return false;
-                            }
-                            app.step_image(1, cx);
-                        }
-                        true
-                    });
-                    if !matches!(keep_going, Ok(true)) {
-                        break;
-                    }
-                }
-            })
-            .detach();
+        if self.frameless_fit_mode {
+            self.exit_frameless_fit(window, false, cx);
+        }
+        self.show_info = false;
+        self.close_ocr_panel(cx);
+        self.close_context_menu(cx);
+
+        self.slideshow_active = true;
+        self.slideshow_paused = false;
+        self.slideshow_last_step = Instant::now();
+        self.chrome_visible = false;
+        self.nav_buttons_visible = false;
+
+        if self.settings.slideshow_fullscreen && !window.is_fullscreen() {
+            self.slideshow_entered_fullscreen = true;
+            window.toggle_fullscreen();
         } else {
+            self.slideshow_entered_fullscreen = false;
+        }
+
+        if let Some(image) = self.current_image.as_ref() {
+            let (img_w, img_h) = self.image_logical_size(image);
+            let stage = self.stage_size(window);
+            self.viewport_size = stage;
+            self.zoom_anim = None;
+            self.viewport.reset_fit(img_w, img_h, stage.0, stage.1);
+        }
+
+        self.wake_slideshow_hud(cx);
+        let secs = self.settings.slideshow_interval_secs;
+        let start_msg = match locale {
+            Locale::ZhCn => format!("幻灯片已开始 · 每 {secs} 秒切换"),
+            Locale::ZhTw => format!("投影片已開始 · 每 {secs} 秒切換"),
+            Locale::EnUs => format!("Slideshow started · Every {secs}s"),
+            Locale::JaJp => format!("スライドショー開始 · {secs}秒ごと"),
+        };
+        self.show_toast_with_duration(start_msg, Duration::from_millis(900), cx);
+        self.spawn_slideshow_timer(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn stop_slideshow(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        show_toast: bool,
+    ) {
+        if !self.slideshow_active {
+            return;
+        }
+        self.slideshow_active = false;
+        self.slideshow_paused = false;
+        self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
+        self.slideshow_hud_visible = false;
+        self.slideshow_hud_hovered = false;
+        self.slideshow_hud_timer_active = false;
+        self.slideshow_hud_fade.snap(0.0);
+
+        if self.slideshow_entered_fullscreen {
+            self.slideshow_entered_fullscreen = false;
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+        }
+        if !self.settings.toolbar_disabled() && !self.frameless_fit_mode {
+            self.wake_chrome(cx);
+        }
+        if show_toast {
+            let locale = self.locale();
             self.show_toast_with_duration(
                 locale.pick(
-                    "已停止幻灯片",
-                    "已停止投影片",
+                    "已退出幻灯片",
+                    "已退出投影片",
                     "Slideshow stopped",
-                    "スライドショーを停止しました",
+                    "スライドショーを終了しました",
                 ),
                 Duration::from_millis(650),
                 cx,
             );
         }
         cx.notify();
+    }
+
+    pub(super) fn toggle_slideshow_pause(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.slideshow_active {
+            return;
+        }
+        self.slideshow_paused = !self.slideshow_paused;
+        let locale = self.locale();
+        if self.slideshow_paused {
+            self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
+            self.show_toast_with_duration(
+                locale.pick(
+                    "幻灯片已暂停",
+                    "投影片已暫停",
+                    "Slideshow paused",
+                    "スライドショーを一時停止しました",
+                ),
+                Duration::from_millis(650),
+                cx,
+            );
+        } else {
+            self.slideshow_last_step = Instant::now();
+            self.spawn_slideshow_timer(window, cx);
+            self.show_toast_with_duration(
+                locale.pick(
+                    "幻灯片已继续",
+                    "投影片已繼續",
+                    "Slideshow resumed",
+                    "スライドショーを再開しました",
+                ),
+                Duration::from_millis(650),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    fn spawn_slideshow_timer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
+        let generation = self.slideshow_generation;
+
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let wait = this
+                    .update(cx, |app, _| {
+                        if !app.slideshow_active
+                            || app.slideshow_paused
+                            || app.slideshow_generation != generation
+                        {
+                            return None;
+                        }
+                        let interval = app.settings.slideshow_interval();
+                        let elapsed = app.slideshow_last_step.elapsed();
+                        Some(interval.saturating_sub(elapsed))
+                    })
+                    .ok()
+                    .flatten();
+                let Some(wait) = wait else {
+                    break;
+                };
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
+                    continue;
+                }
+                let keep_going = this.update_in(cx, |app, window, cx| {
+                    if !app.slideshow_active
+                        || app.slideshow_paused
+                        || app.slideshow_generation != generation
+                    {
+                        return false;
+                    }
+                    if app.has_modal_dialog() {
+                        // 弹窗打开期间推迟自动翻图，避免在用户操作弹窗时切换图片。
+                        app.slideshow_last_step = Instant::now();
+                        return true;
+                    }
+                    if app.files.len() <= 1 {
+                        app.stop_slideshow(window, cx, false);
+                        return false;
+                    }
+                    if !app.settings.loop_navigation && app.current_index + 1 >= app.files.len() {
+                        app.stop_slideshow(window, cx, false);
+                        let loc = app.locale();
+                        app.show_toast(
+                            loc.pick(
+                                "幻灯片播放完毕",
+                                "投影片播放完畢",
+                                "Slideshow finished",
+                                "スライドショーが終了しました",
+                            ),
+                            false,
+                            cx,
+                        );
+                        return false;
+                    }
+                    app.slideshow_last_step = Instant::now();
+                    app.step_image(1, cx);
+                    true
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn wake_slideshow_hud(&mut self, cx: &mut Context<Self>) {
+        if !self.slideshow_active {
+            return;
+        }
+        self.last_activity = Instant::now();
+        let was_hidden = !self.slideshow_hud_visible;
+        self.slideshow_hud_visible = true;
+        if was_hidden {
+            cx.notify();
+        }
+        if self.slideshow_hud_timer_active {
+            return;
+        }
+        self.slideshow_hud_timer_active = true;
+        cx.spawn(async move |this, cx| {
+            const HUD_IDLE_TIMEOUT: Duration = Duration::from_millis(2400);
+            loop {
+                let remaining = this
+                    .update(cx, |app, cx| {
+                        if !app.slideshow_active {
+                            app.slideshow_hud_visible = false;
+                            app.slideshow_hud_timer_active = false;
+                            return None;
+                        }
+                        if app.slideshow_hud_hovered || app.has_modal_dialog() {
+                            app.last_activity = Instant::now();
+                            return Some(Duration::from_millis(350));
+                        }
+                        let elapsed = app.last_activity.elapsed();
+                        if elapsed >= HUD_IDLE_TIMEOUT {
+                            app.slideshow_hud_visible = false;
+                            app.slideshow_hud_timer_active = false;
+                            app.chrome_wake_anchor = app.last_mouse_pos;
+                            cx.notify();
+                            None
+                        } else {
+                            Some(HUD_IDLE_TIMEOUT - elapsed)
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                let Some(wait) = remaining else {
+                    break;
+                };
+                cx.background_executor().timer(wait).await;
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn set_slideshow_hud_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.slideshow_hud_hovered = hovered;
+        if hovered {
+            self.last_activity = Instant::now();
+            self.wake_slideshow_hud(cx);
+        }
     }
 
     fn rotate_current(&mut self, direction: Rotation, window: &mut Window, cx: &mut Context<Self>) {
@@ -1285,7 +1572,7 @@ impl ViewRsApp {
         self.rotation_turns = next_turns;
 
         self.zoom_anim = None;
-        let (orig_w, orig_h) = (rotated.orig_width as f32, rotated.orig_height as f32);
+        let (orig_w, orig_h) = self.image_logical_size(&rotated);
         let stage_size = self.stage_size(window);
         if self.frameless_fit_mode {
             let (budget_w, budget_h) = self
@@ -1312,6 +1599,7 @@ impl ViewRsApp {
         self.displayed_path = Some(path);
         self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
         self.flush_evicted_textures(cx);
+        self.on_image_changed_for_ocr(cx);
         if restart_anim {
             self.start_animation_loop(cx);
         }
@@ -1345,7 +1633,12 @@ impl ViewRsApp {
         };
         let turns = self.rotation_turns % 4;
         let displayed_full = if self.displayed_path.as_deref() == Some(path.as_path()) {
-            self.current_image.clone().filter(|image| !image.is_proxy)
+            self.current_image.clone().filter(|image| {
+                !image.is_proxy
+                    && image.strips.is_none()
+                    && image.width == image.orig_width
+                    && image.height == image.orig_height
+            })
         } else {
             None
         };

@@ -32,12 +32,13 @@ impl ViewRsApp {
     pub(super) fn chrome_is_overlay(&self, is_fullscreen: bool) -> bool {
         is_fullscreen
             || self.frameless_fit_mode
+            || self.slideshow_active
             || self.settings.toolbar_hide_secs != 0
             || self.is_compact_window()
     }
 
     pub(super) fn should_show_chrome(&self) -> bool {
-        if self.frameless_fit_mode {
+        if self.frameless_fit_mode || self.slideshow_active {
             return false;
         }
         if self.settings.toolbar_disabled() || self.is_compact_window() {
@@ -82,7 +83,7 @@ impl ViewRsApp {
     }
 
     pub(super) fn wake_chrome(&mut self, cx: &mut Context<Self>) {
-        if self.settings.toolbar_disabled() || self.frameless_fit_mode {
+        if self.settings.toolbar_disabled() || self.frameless_fit_mode || self.slideshow_active {
             if self.chrome_visible {
                 self.chrome_visible = false;
                 cx.notify();
@@ -102,7 +103,10 @@ impl ViewRsApp {
             loop {
                 let remaining = this
                     .update(cx, |app, cx| {
-                        if app.settings.toolbar_disabled() || app.frameless_fit_mode {
+                        if app.settings.toolbar_disabled()
+                            || app.frameless_fit_mode
+                            || app.slideshow_active
+                        {
                             app.chrome_visible = false;
                             app.chrome_hide_timer_active = false;
                             cx.notify();
@@ -449,6 +453,7 @@ impl ViewRsApp {
                 cx.listener(|this, _, _, cx| {
                     this.show_info = !this.show_info;
                     if this.show_info {
+                        this.show_ocr_panel = false;
                         this.ensure_metadata_details_loaded();
                     }
                     cx.notify();
@@ -887,6 +892,160 @@ impl ViewRsApp {
             .child(actions)
     }
 
+    /// 幻灯片沉浸放映模式下的底部极简哑光悬浮控制胶囊（严格对齐 Gemini 双主题 `ThemePalette` 与动效规范）。
+    pub(super) fn render_slideshow_hud(
+        &self,
+        palette: ThemePalette,
+        alpha: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let locale = self.locale();
+        let theme = self.theme;
+        let pause_icon = if self.slideshow_paused {
+            "icons/play.svg"
+        } else {
+            "icons/pause.svg"
+        };
+        let pause_tip = if self.slideshow_paused {
+            locale.pick(
+                "继续幻灯片（Space）",
+                "繼續投影片（Space）",
+                "Resume Slideshow (Space)",
+                "再開 (Space)",
+            )
+        } else {
+            locale.pick(
+                "暂停幻灯片（Space）",
+                "暫停投影片（Space）",
+                "Pause Slideshow (Space)",
+                "一時停止 (Space)",
+            )
+        };
+        let total = self.files.len().max(1);
+        let cur = (self.current_index + 1).min(total);
+        let secs = self.settings.slideshow_interval_secs;
+        let status_text = if self.slideshow_paused {
+            format!(
+                "{cur} / {total} · {}",
+                locale.pick("已暂停", "已暫停", "Paused", "一時停止")
+            )
+        } else {
+            format!("{cur} / {total} · {secs}s")
+        };
+
+        let hud_btn = |id: &'static str, icon: &'static str, tip: &'static str, active: bool| {
+            let mut btn = div()
+                .id(id)
+                .tooltip(build_tooltip(tip, theme))
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_full()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(svg().path(icon).size(px(14.0)).text_color(rgb(if active {
+                    palette.accent
+                } else {
+                    palette.text_primary
+                })));
+            if active {
+                btn = btn.bg(rgb(palette.active_bg));
+            }
+            btn
+        };
+
+        let slide_offset = 4.0 * (1.0 - alpha);
+        let pill = div()
+            .id("slideshow-hud-pill")
+            .h(px(36.0))
+            .px_1p5()
+            .rounded_full()
+            .bg(rgb(palette.surface_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .flex()
+            .items_center()
+            .gap_1()
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                this.set_slideshow_hud_hovered(*hovered, cx);
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                hud_btn(
+                    "slideshow-prev-btn",
+                    "icons/chevron-left.svg",
+                    locale.pick("上一张（←）", "上一張（←）", "Previous (←)", "前の画像 (←)"),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.step_image(-1, cx);
+                })),
+            )
+            .child(
+                hud_btn(
+                    "slideshow-pause-btn",
+                    pause_icon,
+                    pause_tip,
+                    self.slideshow_paused,
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.toggle_slideshow_pause(w, cx);
+                })),
+            )
+            .child(
+                hud_btn(
+                    "slideshow-next-btn",
+                    "icons/chevron-right.svg",
+                    locale.pick("下一张（→）", "下一張（→）", "Next (→)", "次の画像 (→)"),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.step_image(1, cx);
+                })),
+            )
+            .child(toolbar_divider(palette))
+            .child(
+                div()
+                    .px_1p5()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .whitespace_nowrap()
+                    .child(status_text),
+            )
+            .child(toolbar_divider(palette))
+            .child(
+                hud_btn(
+                    "slideshow-exit-btn",
+                    "icons/x.svg",
+                    locale.pick(
+                        "退出幻灯片（Esc / F5）",
+                        "退出投影片（Esc / F5）",
+                        "Exit Slideshow (Esc / F5)",
+                        "スライドショー終了 (Esc / F5)",
+                    ),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.stop_slideshow(w, cx, true);
+                })),
+            );
+
+        div()
+            .absolute()
+            .bottom(px(24.0 - slide_offset))
+            .left_0()
+            .right_0()
+            .opacity(alpha)
+            .flex()
+            .justify_center()
+            .child(pill)
+    }
+
     pub(super) fn render_bottom_progress(
         &self,
         palette: ThemePalette,
@@ -1147,7 +1306,60 @@ impl ViewRsApp {
             .justify_end();
 
         if has_files {
-            let mut zoom_bar = div().flex().items_center().gap_1().flex_shrink_0();
+            let ocr_active = self.show_ocr_panel;
+            let ocr_tip = if ocr_active {
+                locale.pick(
+                    "退出文字识别（O）",
+                    "退出文字辨識（O）",
+                    "Exit Live Text (O)",
+                    "文字認識を終了 (O)",
+                )
+            } else {
+                locale.pick(
+                    "识别文字（O）",
+                    "辨識文字（O）",
+                    "Recognize Text (O)",
+                    "文字認識 (O)",
+                )
+            };
+            let mut ocr_btn = div()
+                .id("bottom-ocr-btn")
+                .tooltip(build_tooltip(ocr_tip, self.theme))
+                .w(px(28.0))
+                .h(px(28.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_ocr_panel(cx);
+                }))
+                .child(
+                    svg()
+                        .path("icons/scan-text.svg")
+                        .size(px(15.0))
+                        .flex_shrink_0()
+                        .text_color(rgb(if ocr_active {
+                            palette.accent
+                        } else {
+                            palette.text_primary
+                        })),
+                );
+            if ocr_active {
+                ocr_btn = ocr_btn.bg(rgb(palette.active_bg));
+            }
+
+            let mut zoom_bar = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_shrink_0()
+                .child(ocr_btn)
+                .child(toolbar_divider(palette));
             if show_zoom_step_btns {
                 zoom_bar = zoom_bar.child(
                     div()

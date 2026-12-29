@@ -63,6 +63,9 @@ jobs:
         shell: bash
         run: |
           cargo build --release
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cargo build --release --manifest-path crates/viewrs-thumb/Cargo.toml
+          fi
           if [ "${{ runner.os }}" = "macOS" ] && [ -n "${{ matrix.rust_target }}" ]; then
             cargo build --release --target "${{ matrix.rust_target }}"
           fi
@@ -118,6 +121,37 @@ jobs:
           Copy-Item -Force $signedExe.FullName "target/release/viewrs.exe"
           Write-Host "Replaced target/release/viewrs.exe with signed binary ($($signedExe.Name))"
 
+      - name: Upload unsigned viewrs_thumb.dll for SignPath
+        id: upload-unsigned-thumb-dll
+        if: runner.os == 'Windows' && steps.signpath.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-viewrs-thumb-dll
+          path: crates/viewrs-thumb/target/release/viewrs_thumb.dll
+          retention-days: 1
+
+      - name: Sign viewrs_thumb.dll via SignPath
+        if: runner.os == 'Windows' && steps.signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 77916ad4-164c-4357-840c-6275c9c37e94
+          project-slug: ViewRS
+          signing-policy-slug: ${{ steps.signpath.outputs.policy }}
+          artifact-configuration-slug: initial
+          github-artifact-id: ${{ steps.upload-unsigned-thumb-dll.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed/thumb-dll
+
+      - name: Replace viewrs_thumb.dll with signed binary
+        if: runner.os == 'Windows' && steps.signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $signedDll = Get-ChildItem -Path "signed/thumb-dll" -Filter "*.dll" -File | Select-Object -First 1
+          if (-not $signedDll) { throw "Signed viewrs_thumb.dll not found in signed/thumb-dll" }
+          Copy-Item -Force $signedDll.FullName "crates/viewrs-thumb/target/release/viewrs_thumb.dll"
+          Write-Host "Replaced viewrs_thumb.dll with signed binary ($($signedDll.Name))"
+
       - name: Package Windows (ZIP + EXE Setup + MSI)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -129,7 +163,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
           # 1) Portable ZIP
-          Copy-Item target/release/viewrs.exe, README.md, README.en.md, README.zh-TW.md, README.ja.md, TESTING.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md $stage
+          Copy-Item target/release/viewrs.exe, crates/viewrs-thumb/target/release/viewrs_thumb.dll, README.md, README.en.md, README.zh-TW.md, README.ja.md, TESTING.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md $stage
           Compress-Archive -Path $stage -DestinationPath "dist/$name.zip" -CompressionLevel Optimal
 
           # 2) Inno Setup EXE Installer
@@ -154,9 +188,10 @@ jobs:
           }
           $repoRoot = (Resolve-Path ".").Path
           $exePath = (Resolve-Path "target/release/viewrs.exe").Path
+          $thumbDllPath = (Resolve-Path "crates/viewrs-thumb/target/release/viewrs_thumb.dll").Path
           $iconPath = (Resolve-Path "assets/icon.ico").Path
           $msiName = "ViewRS-$tag-windows-x64.msi"
-          & "$wixBin\candle.exe" -nologo -arch x64 -ext WixUIExtension "-dVersion=$ver" "-dExePath=$exePath" "-dIconPath=$iconPath" "-dRepoRoot=$repoRoot" -out "dist/ViewRS.wixobj" "packaging/windows/ViewRS.wxs"
+          & "$wixBin\candle.exe" -nologo -arch x64 -ext WixUIExtension "-dVersion=$ver" "-dExePath=$exePath" "-dThumbDllPath=$thumbDllPath" "-dIconPath=$iconPath" "-dRepoRoot=$repoRoot" -out "dist/ViewRS.wixobj" "packaging/windows/ViewRS.wxs"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$wixBin\light.exe" -nologo -ext WixUIExtension -cultures:zh-cn -sice:ICE61 -sice:ICE91 -out "dist/$msiName" "dist/ViewRS.wixobj"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

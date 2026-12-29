@@ -2,7 +2,7 @@
   <img src="assets/icon.png" alt="ViewRS Logo" width="96" height="96" />
   <h1>ViewRS</h1>
   <p><strong>A Fast, Minimalist, GPU-Accelerated Cross-Platform Image Viewer</strong></p>
-  <p>Built with Rust &amp; <a href="https://github.com/zed-industries/gpui">GPUI</a> · Zero <code>unsafe</code> · Single-binary embedded assets · Windows Photos shortcuts</p>
+  <p>Built with Rust &amp; <a href="https://github.com/zed-industries/gpui">GPUI</a> · Zero <code>unsafe</code> in <code>src/</code> · Ultra-long &amp; gigapixel ready · OS-native OCR · Windows Photos shortcuts</p>
 
   <p>
     <a href="README.md">简体中文</a> ·
@@ -40,7 +40,7 @@
 
 ---
 
-**ViewRS** is an open-source image viewer designed to stay fast, calm, and distraction-free. It pairs a matte Gemini-inspired dual theme (flat solid surfaces, `1px` borders, zero blur overhead) with an integrated single-row titlebar, background thumbnail & image preloading, and muscle-memory **Windows Photo Viewer / Windows Photos** shortcuts.
+**ViewRS** is an open-source image viewer built to stay fast, calm, and distraction-free. It pairs a matte Gemini-inspired dual theme (flat solid surfaces, `1px` borders, zero blur overhead) with an integrated single-row titlebar, streaming decode &amp; ultra-long strip tiling, HiDPI pixel-exact `1:1` zoom sharpening, OS-native Live Text OCR, immersive fullscreen slideshow, and muscle-memory **Windows Photo Viewer / Windows Photos** shortcuts.
 
 ## Screenshots
 
@@ -84,12 +84,17 @@
 
 ### Feature Comparison: ViewRS vs Windows 11 Photos
 
-| Feature | ViewRS (`v0.2.26`) | Windows 11 Photos |
+| Feature | ViewRS | Windows 11 Photos |
 | --- | --- | --- |
 | **Common raster formats** (JPG/PNG/WebP/GIF/BMP/TIFF/ICO/QOI/PNM/TGA) | ✅ Built-in | ✅ |
 | **SVG / SVGZ & JPEG XL (`.jxl`)** | ✅ Built-in (`resvg` / `jxl-oxide`) | ⚠️ Partial / extension required |
 | **AVIF** | ⚠️ Optional (`--features avif`) | ⚠️ Extension required |
 | **HEIC / HEIF / LIVP / RAW / Video playback & editing** | ❌ Not yet | ✅ (some require extensions) |
+| **Ultra-long vertical / web screenshots (up to `262,144px`)** | ✅ Compressed strip tiling + instant off-screen GPU eviction | ⚠️ Basic scaling |
+| **Gigapixel / huge uncompressed TIFF (e.g., 1.9 GB scrolls)** | ✅ Streaming row-skip + JPEG DCT scaled decode, OOM-safe | ⚠️ Sluggish or fails to open |
+| **HiDPI true 1:1 & zoom sharpening (Windows / Retina)** | ✅ Physical pixel-exact `1:1` + SIMD `CatmullRom` viewport pass | ⚠️ Basic scaling |
+| **OS-native Live Text OCR (`O`)** | ✅ In-place drag/word/line select & copy (zero bundled models) | ✅ (Windows only) |
+| **Windows Explorer thumbnail provider (optional DLL)** | ✅ JXL/SVGZ/TGA/PNM/QOI/ICO/large TIFF (non-destructive) | ❌ |
 | **Animated GIF / WebP controls** | ✅ `Space` pause/resume + frame counter | ⚠️ Basic playback only |
 | **Free pan / cursor zoom / strict centering / natural-order folder scan** | ✅ | ⚠️ No natural-order guarantee |
 | **Transparency checkerboard / Dual theme** | ✅ (`T` / `L`) | ❌ |
@@ -100,32 +105,33 @@
 | **Batch format converter & resizer (8 formats)** | ✅ (`Ctrl+S`) | ❌ Single save-as only |
 | **Print preview & single multi-page batch job** | ✅ (`Ctrl+P`) | ✅ |
 | **Markup / AI erase / background blur / set as wallpaper** | ❌ | ✅ |
-| **Slideshow / Clipboard copy / Recycle Bin** | ✅ (`F5` / `Ctrl+C` / `Delete`) | ✅ |
+| **Immersive slideshow / Clipboard copy / Recycle Bin** | ✅ (`F5` fullscreen + `Space` pause / `Ctrl+C` / `Delete`) | ✅ |
 | **Cross-platform (Windows / macOS / Linux)** | ✅ | ❌ Windows only |
 | **Zero ads, zero cloud lock-in, zero startup network traffic** | ✅ | ❌ |
 
 | Aspect | Approach |
 | --- | --- |
 | **Rendering** | Native Rust + GPUI GPU acceleration (Direct3D 11 / Metal / Vulkan), no webview bloat |
-| **Chrome** | Integrated `52px` titlebar + `40px` status bar; persistent in windowed mode; auto-hides after `2.6s` in pure `#000000` fullscreen |
-| **Responsiveness & Memory** | SIMD (`fast_image_resize` AVX2/SSE4.1/NEON) `2048px` display proxy + async non-blocking decode + zero-delay dual-thread directional `Preloader` (±2 neighbors) + `5 entries / 64 MiB` rotation-aware LRU cache |
+| **Chrome** | Integrated `52px` titlebar + `40px` status bar; unified auto-hide (Persistent / 2–5s / Hidden) & wake-mode settings in windowed & fullscreen modes; pure `#000000` fullscreen & slideshow canvas |
+| **Responsiveness & Memory** | SIMD (`fast_image_resize` AVX2/SSE4.1/NEON) `2048px` display proxy + ultra-long strip tiling + async non-blocking decode + directional `Preloader` (±1 neighbor) + `3 entries / 32 MiB` rotation-aware LRU cache |
 | **Shortcuts** | Full compatibility with Windows Photo Viewer / Windows Photos (`Ctrl` maps to `Cmd` on macOS) |
-| **Safety** | Zero `unsafe`, zero `catch_unwind`, zero shell string interpolation in print commands |
-| **Portability** | All 25 Lucide SVG icons and the transparent app icon are embedded in the single binary |
+| **Safety** | Zero `unsafe` in `src/`, zero `catch_unwind`, zero shell string interpolation in print & OS commands |
+| **Portability** | All 29 Lucide SVG icons and the transparent app icon are embedded in the single binary |
 
 ## Features
 
 - **Folder-Aware Opening**: Opening or dropping a single image or folder scans all supported images in natural order (e.g., `img2.png < img10.png`).
 - **Edge-to-Edge Fit & Strict Centering**: Fits images cleanly without wasted margins; zooming back out after panning strictly re-centers to `(0, 0)` per axis.
-- **Smooth Zoom & Rotation**: Cursor-anchored scroll zoom (`10%`–`1000%`), left-drag panning, double-click Fit ↔ 1:1 toggle, and CW/CCW `90°` rotation cached per `(path, rotation)`.
+- **HiDPI True 1:1 Zoom, Ultra-Long Strip Tiling & Sharpening**: Cursor-anchored scroll zoom (`0.5%`–`1000%`), left-drag panning, double-click Fit ↔ 1:1 toggle, and CW/CCW `90°` rotation. On Windows 125%/150%/200% and macOS Retina displays, `1:1` maps strictly to physical screen pixels; zooming past `105%` engages a background SIMD `CatmullRom` viewport sharpening pass. Ultra-long vertical/horizontal images (up to `262,144px` per edge) automatically slice into compressed strips with instant off-screen GPU eviction.
 - **Filmstrip (`G`), Floating Prev/Next & VSync Transitions**: Centered sliding-window filmstrip with wheel navigation, auto-hiding `<` / `>` stage buttons (appear on mouse move, configurable timeout), `Ctrl/Cmd + wheel` flipping, and VSync-locked dual-layer image transitions (`Fade` / `Slide` / `Zoom` / `None`).
 - **Animated GIF / WebP Playback (`Space`)**: Decodes animated GIF and WebP frames with browser-standard delay normalization and safe frame/memory caps. Toggle playback with `Space` or the bottom-bar frame counter button (`1/N`); animations stay animated even after rotation.
 - **EXIF, GPS Map & AI Metadata Overlay (`I` / `Alt+Enter`)**: Lazy-loaded on demand; displays file info, camera, lens, aperture, shutter speed, ISO, capture time, and orientation via `kamadak-exif`. Shows **GPS coordinates & altitude** with a one-click **"Open in Map ↗"** button (OpenStreetMap). Parses **AI generation metadata** from PNG `tEXt` / `zTXt` / `iTXt` (including compressed chunks), EXIF `UserComment` / `ImageDescription` / `Software`, and XMP `<dc:description>` (Stable Diffusion / Forge / NovelAI / ComfyUI / SwarmUI / InvokeAI / DreamStudio / Midjourney) with a one-click prompt copy button.
 - **Built-in Modern Print Preview & Batch Printing (`Ctrl/Cmd+P`)**: Dual-pane matte print dialog matching the active theme. Lists real OS printers, supports **Current / All / Custom selection** batch printing with live page navigation (`‹ 1 / N ›`), **Auto** per-page orientation / Portrait / Landscape, `A4` / `A3` / `Letter`, **Contain** (default, never crops charts/text) / Cover, `Normal` / `Narrow` / `None` margins, and `1–99` copies. Sends all selected pages as a **single multi-page print job** via `.NET PrintDocument` (Windows) or CUPS `lp` (macOS/Linux).
-- **Slideshow, Rename, Clipboard & Trash**: Configurable slideshow interval (`1–10s`, `F5`), double-click top-left filename to rename in-place (full IME support, locks extension), clipboard image copy (`Ctrl/Cmd+C`), and Recycle Bin / Trash removal (`Delete`) with confirmation dialog.
+- **Immersive Slideshow (`F5`), Rename, Clipboard & Trash**: Press `F5` or click Play for standard immersive slideshow playback (auto-fullscreen by default, pure-black canvas, hidden chrome & filmstrip; configurable interval `1–10s` and fullscreen toggle in **Settings → Browsing & Playback → Slideshow**). Moving the mouse reveals a minimal bottom floating control pill (Prev / Pause-Resume / Next / Progress / Exit); press `Space` to pause/resume, `← / →` to step and reset the countdown, or `Esc` / `F5` to exit and automatically restore the previous window state. Double-click the filename or press `F2` to rename in-place; `Ctrl/Cmd+C` copies the image or selected OCR text; `Delete` moves to Trash with an `Enter`-confirmable dialog.
+- **OS-Native Live Text OCR (`O`)**: Zero bundled ML models (Windows WinRT `OcrEngine` / macOS Apple Vision / Linux `tesseract`). Press `O`, click the bottom-right scan icon, or use the context menu for macOS Live Text-style in-place text selection (I-beam cursor, character-level drag highlight, double-click word, triple-click line, `Ctrl/Cmd+A` select all, `Ctrl/Cmd+C` or floating Copy pill, and right-click options for single-line join and OCR language switching).
 - **Built-in Light Editor & Visual Drag Crop (`Ctrl/Cmd+E`)**: Real-time preview with interactive drag-to-crop / move box (`Free` / `1:1` / `4:3` / `16:9` / `3:4` / `9:16`), horizontal/vertical flips, 90° rotation, brightness/contrast/saturation, grayscale (alpha-preserving), and invert. Supports one-click Copy and native-format Save (non-destructive copy by default; optional overwrite toggle in Settings).
 - **Batch Format Converter & Resizer (`Ctrl/Cmd+S`)**: Convert `Current / All / Custom` selections to `PNG`, `JPEG` (quality `75–100`), lossless `WebP`, `BMP`, `TIFF`, `ICO`, `QOI`, or `TGA` with aspect-preserving resize presets, direct "Save" to the current folder, Copy, and automatic anti-overwrite renaming.
-- **2-Pane Cell Group Settings Center (`Ctrl/Cmd+,`)**: Persists preferences locally (`settings.ini`) across Appearance, Browsing & Playback, Default Apps (per-supported-format icon + switch cells with a **24-hour disk cache** and per-user Windows `HKCU` registration), **Shortcuts** (centralized keyboard & mouse gesture reference with platform-native keycaps), and About & Updates. Includes **4-language live UI switching** (System Auto / 简体中文 / 繁體中文 / English / 日本語), **Sort Order** (compact single-column dropdown + `↑ / ↓` toggle for Name / Modified / Created / Size / Extension with instant in-place re-sorting), **Startup Window** mode (Remember / Default / Maximized / Fullscreen with multi-display fallback), **Free Image Drag** toggle, and **Middle Click** action (None / 1:1 Toggle / Close Window).
+- **2-Pane Cell Group Settings Center (`Ctrl/Cmd+,`)**: Persists preferences locally (`settings.ini`) across Appearance, Browsing & Playback, Default Apps (per-supported-format icon + switch cells with a **24-hour disk cache**, per-user Windows `HKCU` registration, and a one-click **Windows Explorer Thumbnail Provider (`viewrs_thumb.dll`)** toggle for `.jxl` / `.svgz` / `.tga` / `.pnm` / `.qoi` / `.ico` & huge TIFF previews), **Shortcuts** (centralized keyboard & mouse gesture reference with platform-native keycaps), and About & Updates. Includes **4-language live UI switching** (System Auto / 简体中文 / 繁體中文 / English / 日本語), **Sort Order** (compact single-column dropdown + `↑ / ↓` toggle for Name / Modified / Created / Size / Extension with instant in-place re-sorting), **Toolbar Auto-Hide & Wake Mode** (Persistent / 2–5s / Hidden; Mouse Only / Mouse & Keyboard), **Startup Window** mode (Remember / Default / Maximized / Fullscreen with multi-display fallback), **Free Image Drag** toggle, and **Middle Click** action (None / 1:1 Toggle / Close Window).
 - **Compact Context Menu & Native "Open With" (`Alt+E` / `⌥E`)**: Right-click the canvas for 4 top quick-action icon buttons (Copy, Rotate Left, Rotate Right, Fit / 1:1 Toggle) plus Frameless Fit, Fullscreen, Info, Edit, **Open With…** (invokes the OS native app chooser), Convert, Print, Reveal in Explorer/Finder, Rename, Trash, and Settings.
 - **Configurable Spring Filmstrip**: Customizable thumbnail count (`5 / 7 / 9 / 11 / 15`) with a frameless floating track and critically-damped spring motion; uses a 0ms thumbnail placeholder when switching to uncached high-res images.
 - **Auto/Manual Update Checker & Windows Silent Upgrade**: Checks for updates 60 seconds after launch with a 24-hour throttle (configurable in Settings). Prefers GitHub Releases first and falls back automatically to the Cloudflare edge-cached mirror (`dl.942159879.xyz`) when unreachable. Displays a live inline download progress bar, enforces trusted HTTPS hosts and **SHA-256** verification before running any binary, performs one-click silent in-place upgrades with automatic relaunch on Windows, and shows a clean post-update changelog on first launch.
@@ -171,7 +177,7 @@
    - **Linux**: Run `sudo apt install ./ViewRS-*-linux-x64.deb`.
 
 > [!TIP]
-> **First-launch note (open-source builds are currently unsigned / ad-hoc signed)**:
+> **First-launch note (Windows release code-signing certificate via SignPath Foundation is pending approval)**:
 > - **Windows (SmartScreen "Windows protected your PC")**: Click **More info → Run anyway**. Every release includes `.sha256` checksum files for verification.
 > - **macOS (Gatekeeper "damaged" or "unverified developer")**: Right-click `ViewRS.app` → **Open**, or run once in Terminal:
 >   ```bash
@@ -195,19 +201,22 @@ On macOS, `Ctrl` automatically maps to `Cmd`.
 | **Rotate** | `Ctrl` + `R` (or `R`) | Rotate 90° clockwise |
 | **Rotate** | `Ctrl` + `Shift` + `R` (or `Shift` + `R`) | Rotate 90° counter-clockwise |
 | **View & Playback** | `F11` (or `F`) | Toggle pure-black fullscreen |
-| **View & Playback** | `F5` | Toggle slideshow (3s interval) |
-| **View & Playback** | `Space` | Play / pause animated GIF / WebP |
-| **View & Playback** | `Esc` | Exit slideshow → dialog/menu → pin → fullscreen → info → restore toolbar → toast (does not quit app) |
+| **View & Playback** | `F5` | Start / exit immersive slideshow (auto-fullscreen by default; configurable in Settings) |
+| **View & Playback** | `Space` | Pause / resume slideshow (or play / pause animated GIF / WebP) |
+| **View & Playback** | `Esc` | Exit slideshow (restores window) → dialog/menu → OCR selection/mode → pin → fullscreen → info → restore toolbar → toast (does not quit app) |
 | **File & Info** | `Alt` + `Enter` (or `I`) | Toggle EXIF info overlay |
+| **File & Info** | `O` | Recognize text (OS-native Live Text OCR) |
+| **File & Info** | `Ctrl` + `A` | Select all recognized text in Live Text mode |
 | **File & Info** | `Ctrl` + `O` / `Ctrl` + `Shift` + `O` | Open image / Open folder |
-| **File & Info** | `Ctrl` + `C` | Copy image to clipboard |
+| **File & Info** | `Ctrl` + `C` | Copy image (or selected OCR text) to clipboard |
 | **File & Info** | `Ctrl` + `E` | Light editor & visual crop |
 | **File & Info** | `Alt` + `E` (macOS: `⌥E`) | System native "Open With…" chooser |
 | **File & Info** | `Ctrl` + `S` | Export / batch format conversion & resize |
 | **File & Info** | `Ctrl` + `P` | Print preview & batch printing |
+| **File & Info** | `Ctrl` + `T` | Toggle Always on Top |
 | **File & Info** | `Ctrl` + `,` | Settings center (Appearance / Browsing / Default Apps / Shortcuts / Updates) |
 | **File & Info** | Double-click filename / `F2` | Rename image (preserves extension) |
-| **File & Info** | `Delete` | Move to Recycle Bin / Trash (with confirmation) |
+| **File & Info** | `Delete` | Move to Recycle Bin / Trash (confirmable with `Enter`) |
 | **Mouse** | Right-click / Middle-click (configurable) | Compact context menu / Middle-click action (default: None) |
 | **Appearance** | `G` / `T` / `L` | Toggle filmstrip / checkerboard / dark-light theme |
 
@@ -243,17 +252,18 @@ cargo test
 flowchart LR
     Input["CLI / Drop / Dialog"] --> Scanner["scanner.rs<br/>Natural-Order Scan"]
     Scanner --> App["app/<br/>GPUI View & Controller"]
-    App --> Cache["cache.rs<br/>5-entry / 64 MiB LRU"]
-    App --> Preloader["Preloader (2 Threads)<br/>Zero-Delay ±2 Directional"]
+    App --> Cache["cache.rs<br/>3-entry / 32 MiB LRU"]
+    App --> Preloader["Preloader Thread<br/>Zero-Delay ±1 Directional"]
     App --> Thumbs["ThumbnailLoader Thread<br/>Lazy 160px SIMD Thumbnails"]
-    Preloader --> Decoder["decoder.rs<br/>SIMD Resize / Proxy / Rotate"]
+    Preloader --> Decoder["decoder.rs<br/>SIMD / Proxy / Strips / CatmullRom"]
     Thumbs --> Decoder
     Cache --> Decoder
-    App --> Viewer["viewer.rs<br/>Zoom / Center / Free Pan"]
+    App --> Viewer["viewer.rs<br/>HiDPI 1:1 / Center / Free Pan"]
+    App --> Ocr["ocr.rs<br/>OS-Native Live Text OCR"]
     App --> Meta["metadata.rs<br/>EXIF / GPS / AI"]
     App --> Editor["editor.rs<br/>Light Edit / Convert"]
     App --> Print["print.rs<br/>No-Shell Native Print"]
-    App --> Updater["updater.rs<br/>Manual Check / SHA-256"]
+    App --> Updater["updater.rs<br/>Dual-Source / SHA-256"]
 ```
 
 ## FAQ

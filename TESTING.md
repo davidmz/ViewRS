@@ -1,6 +1,6 @@
-# ViewRS v0.2.26 验收与检查指南
+# ViewRS 验收与检查指南
 
-本文档覆盖 **ViewRS v0.2.26** 的本地静态检查命令、核心模块源码审查要点、Windows 实机验收清单（Checklist）、问题反馈最小模板以及推送 GitHub 前的合规与体积核对项。
+本文档覆盖 **ViewRS** 的本地静态检查命令、核心模块源码审查要点、实机验收清单（Checklist）以及推送 GitHub 前的合规与体积核对项。
 
 ---
 
@@ -51,13 +51,15 @@ Select-String -Path "src\*.rs" -Pattern "unwrap\("
 | 文件 | 重点审查位置与约束 |
 | --- | --- |
 | `src/app/` | - **顶栏左上角图标**（`toolbar.rs`）：`id("app-logo")` 使用 `img("app-icon.png").w(px(20.0)).h(px(20.0)).flex_shrink_0()`，悬停 Tooltip 显示 `ViewRS`，无纯文字 `ViewRS`。<br>- **窗口栏显隐策略**（`toolbar.rs` / `viewport_input.rs`）：顶栏、底栏与左右切图按钮的显隐逻辑统一由设置驱动，支持 `不显示 / 2秒 / 3秒 / 5秒 / 常驻`。<br>- **事件防冒泡**（`toolbar.rs` / `render.rs`）：`top-bar`、`bottom-status-bar`、`filmstrip`、`info-overlay`、`toast-pill` 以及三个缩放按钮（`zoom-out-btn` / `zoom-toggle-btn` / `zoom-in-btn`）均应绑定 `.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())`。<br>- **GPU 纹理回收**（`mod.rs` / `editor_dialog.rs` / `export_dialog.rs` / `print_dialog.rs`）：切换图片、旋转、替换 `editor_preview`、关闭预览对话框及缓存驱逐时均调用 `cx.drop_image(...)`，避免 D3D11 `SpriteAtlas` 泄漏。<br>- **默认状态**（`mod.rs` / `settings_dialog.rs`）：`show_filmstrip` 初始值为 `false`；自动检查更新按 24 小时节流并在启动 1 分钟后静默触发。 |
-| `src/decoder.rs` | - 默认启用 `svg` / `jxl` 纯 Rust 解码；大图（`> 2048px`）通过 `fast_image_resize` SIMD 缩放到 `DISPLAY_PROXY_MAX_EDGE = 2048` 显示代理（先缩后转、内存 EXIF、不透明 RGB8 直转 BGRA8），复制/打印/编辑/转换通过 `decode_file_full` 读取原图。<br>- GIF / WebP 动图受帧数（`300`）与内存（`128 MiB`）上限保护。 |
-| `src/cache.rs` | - `ImageCache` 默认上限 **`5 张 / 64 MiB`**，通过 `drain_evicted()` 输出待释放纹理。<br>- `Preloader` 双线程零延迟按浏览方向预读前后 `±2` 张（带去重与过期取消）；`ThumbnailLoader` 仅在展开缩略图栏时启动。 |
+| `src/decoder.rs` | - 默认启用 `svg` / `jxl` 纯 Rust 解码；常规大图通过 `fast_image_resize` SIMD 缩放到 `DISPLAY_PROXY_MAX_EDGE = 2048` 显示代理（最大 GPU 纹理面积 `36 MP`），复制/打印/编辑/转换通过 `decode_file_full` 读取原图。<br>- 超大未压缩 TIFF 走零整文件读入的流式跳行下采样；超长图（单边最高 `262,144px`）启用压缩分段切片与离屏 GPU 纹理即时回收；放大 `> 105%` 静止时启用后台 SIMD `CatmullRom` 视口锐化。<br>- GIF / WebP 动图受帧数（`300`）与内存（`128 MiB`）上限保护。 |
+| `src/cache.rs` | - `ImageCache` 默认上限 **`3 张 / 32 MiB`**，通过 `drain_evicted()` 输出待释放纹理。<br>- `Preloader` 单线程按浏览方向预读前后 `±1` 张（带 48 MP 头预检、去重与过期取消）；`ThumbnailLoader` 仅在展开缩略图栏时启动。 |
+| `src/ocr.rs` | - 零外部深度学习模型、零 `unsafe`：Windows 调用 WinRT `OcrEngine`，macOS 调用 `/usr/bin/swift` Apple Vision，Linux 探测本机 `tesseract`。 |
+| `src/associations.rs` | - Windows 仅写 `HKCU`（零管理员权限），24 小时磁盘缓存；`viewrs_thumb.dll` 注册/注销函数严格以 `#[cfg(target_os = "windows")]` 隔离，确保非 Windows CI 零警告。 |
 | `src/metadata.rs` | - `ImageMetadata::basic_from_path` 仅执行轻量 `stat`；EXIF / GPS / AI 参数在打开 `I` 浮层时由 `load_details` 按需解析。<br>- 压缩 PNG `zTXt` / `iTXt` 解压带 `8 MiB` 上限；GPS 地图链接严格限定 `https://`。 |
 | `src/editor.rs` | - 支持可视化拖拽裁剪、翻转、旋转、基础调色、灰度、反色（均另存副本）及 8 种格式批量转换与缩放；输出路径自动防覆盖（`_2`、`_3`）。 |
 | `src/print.rs` | - 内置双栏打印预览与单作业多页批量打印（Windows `.NET PrintDocument` / macOS & Linux CUPS `lp`）；所有外部命令通过 `.env(...)` 或 `.arg(...)` 传参，零 shell 字符串拼接，严禁 `-LiteralPath`。 |
-| `src/updater.rs` | - 仅手动检查更新；优先探测 `github.com/.../releases/latest` 重定向避免 API `403` 限流。<br>- 强制校验 SHA-256 与 `https://`；Windows 静默升级传 `/CURRENTUSER` 与 `/AUTOUPDATE`。<br>- `curl_command` 的 `let mut cmd` 需带 `#[cfg_attr(not(target_os = "windows"), allow(unused_mut))]` 确保非 Windows CI 零警告。 |
-| `src/assets.rs` | - `ICON_ENTRIES` 通过 `include_bytes!` 内嵌全部 **25** 个 Lucide 24×24 SVG 与 `("app-icon.png", include_bytes!("../assets/icon.png"))`。 |
+| `src/updater.rs` | - 双源回退：优先请求 GitHub Releases，不可达或超时时自动回退至 Cloudflare 边缘缓存镜像 `https://dl.942159879.xyz/latest.json`。<br>- 强制校验 SHA-256 与受信任 `https://` 域名白名单；Windows 静默升级保留原自定义安装目录。 |
+| `src/assets.rs` | - `ICON_ENTRIES` 通过 `include_bytes!` 内嵌全部 **29** 个 Lucide 24×24 SVG 与 `("app-icon.png", include_bytes!("../assets/icon.png"))`。 |
 | `packaging/windows/ViewRS.iss` | - 固定 `PrivilegesRequired=lowest`（**禁止**加回 `PrivilegesRequiredOverridesAllowed=dialog`），与 `ViewRS.wxs`（`InstallScope="perUser"`）保持一致，防止出现管理员/当前用户双份安装。 |
 | `build.rs` | - 仅在 `cfg(windows)` 构建时调用 `winresource` 将 `assets/icon.ico`（七帧 32-bit 透明底）嵌入 `viewrs.exe`。 |
 | `Cargo.toml` | - `gpui = "=0.3.0"` 与 `gpui_platform = "=0.3.0"` 精确锁定版本；`default = ["svg", "jxl"]`。<br>- `license = "MIT"` 与根目录 `LICENSE` 保持一致。 |
@@ -65,14 +67,18 @@ Select-String -Path "src\*.rs" -Pattern "unwrap\("
 
 ---
 
-## 3. v0.2.26 实机验收清单（Windows）
+## 3. 实机验收清单（Windows）
 
 ### 近期核心变更验收
 
-- [ ] **窗口栏常驻不隐藏**：普通窗口模式下静置超过 3 秒、窗口失焦再聚焦，顶栏（含标题、工具栏、窗口三键）与底栏保持可见，图片不会发生尺寸跳动；仅在 `F11` 全屏模式下静置自动隐藏。
+- [ ] **标准沉浸式幻灯片（`F5`）**：默认自动进入全屏纯黑画布并隐藏主界面；鼠标移动唤出底部哑光极简控制胶囊；`Space` 暂停/继续；`← / →` 手动切图并重置倒计时；`Esc` / `F5` 自动退出全屏并恢复原窗口状态。
+- [ ] **系统原生 OCR 实况文本（`O`）**：底部栏右下角扫描图标与右键菜单可用；进入后呈现三层轻蒙层，支持字符级自由划选、双击选词、三击选行、`Ctrl+A` 全选、`Ctrl+C` 或悬浮 `[复制]` 胶囊复制。
+- [ ] **超长图与 HiDPI 清晰度**：打开 `800×128000` 超长 PNG 不报 `Image size exceeds limit`，`100%` 下清晰且内存稳定；高分屏（125%/150%/200%）下 `1:1` 为物理屏幕像素点对点，放大 `> 105%` 静止后文字边缘锐利。
+- [ ] **Windows 资源管理器缩略图开关**：在「设置 → 默认应用」可免管理员权限开启/关闭 `viewrs_thumb.dll`（不覆盖第三方缩略图处理器）。
+- [ ] **工具栏与小窗口自适应**：窗口与全屏统一遵循「常驻 / 2–5s / 隐藏」及唤醒方式配置；小窗口自动紧凑隐藏工具栏。
 - [ ] **单一当前用户安装**：静默安装 `ViewRS-v*-windows-x64-setup.exe`（不带额外参数）仅更新 `%LocalAppData%\Programs\ViewRS\viewrs.exe`，不再创建 `Program Files` 副本。
-- [ ] **启动零网络波动 & 手动检查更新**：启动软件时无 `curl.exe` 子进程；在空状态页或 `I` 信息面板点击「检查更新」可正常检测新版本并无 `403` 报错。
-- [ ] **内存控制与高清输出**：打开 16 张 `3844×2164` 合影目录时，专用内存 `PrivateWS` 稳定在约 `60 MB` 左右；连续翻图无纹理内存持续增长；复制（`Ctrl+C`）、打印（`Ctrl+P`）、编辑（`Ctrl+E`）与转换格式（`Ctrl+S`）均输出原始分辨率。
+- [ ] **双源检查更新**：优先直连 GitHub Releases，不可达时回退 Cloudflare 边缘缓存镜像 `dl.942159879.xyz`。
+- [ ] **内存控制与高清输出**：连续翻图无纹理内存持续增长；复制（`Ctrl+C`）、打印（`Ctrl+P`）、编辑（`Ctrl+E`）与转换格式（`Ctrl+S`）均输出原始分辨率。
 - [ ] **编辑与转换格式**：`Ctrl+E` 拖拽裁剪、比例锁定、调色后点默认「复制」可将编辑结果写入剪贴板；`Ctrl+S` 批量转换格式与缩放防覆盖且支持「复制」。
 - [ ] **打印预览与批量打印**：`Ctrl+P` 弹出双栏中文预览对话框，支持当前/全部/自选、自动方向与单作业多页输出。
 - [ ] **AI 元数据与 GPS 地图**：打开含 AI 参数的 PNG（含压缩 `zTXt`/`iTXt`）或 JPG/WebP，按 `I` 正常展示并可一键复制；含 GPS 的照片显示坐标与 OpenStreetMap 外链。

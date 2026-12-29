@@ -46,7 +46,7 @@ pub(super) fn toolbar_divider(palette: ThemePalette) -> Div {
 }
 
 struct SimpleTooltip {
-    text: &'static str,
+    text: gpui::SharedString,
     theme: ThemeMode,
 }
 
@@ -65,15 +65,19 @@ impl Render for SimpleTooltip {
             .border_color(rgb(border))
             .text_xs()
             .text_color(rgb(fg))
-            .child(self.text)
+            .child(self.text.clone())
     }
 }
 
 pub(super) fn build_tooltip(
-    text: &'static str,
+    text: impl Into<gpui::SharedString>,
     theme: ThemeMode,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |_window, cx| cx.new(|_| SimpleTooltip { text, theme }).into()
+    let text = text.into();
+    move |_window, cx| {
+        let text = text.clone();
+        cx.new(|_| SimpleTooltip { text, theme }).into()
+    }
 }
 
 pub(super) fn toolbar_icon_button(

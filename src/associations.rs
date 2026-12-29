@@ -940,6 +940,82 @@ fn inspect_macos() -> Vec<ExtensionStatus> {
         .collect()
 }
 
+/// ViewRS Windows 资源管理器缩略图扩展 DLL 文件名与 CLSID。
+#[cfg(target_os = "windows")]
+pub const THUMB_PROVIDER_DLL_NAME: &str = "viewrs_thumb.dll";
+#[cfg(target_os = "windows")]
+const THUMB_PROVIDER_CLSID: &str = "{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}";
+
+/// 查找可用的 `viewrs_thumb.dll`（优先当前 `viewrs.exe` 同级目录）。
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn thumbnail_provider_dll_path() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(THUMB_PROVIDER_DLL_NAME);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+        // 本地开发运行 target\release\viewrs.exe 时兼容独立构建的扩展 DLL。
+        if let Some(root) = dir.parent().and_then(|p| p.parent()) {
+            let dev_dll = root
+                .join("crates")
+                .join("viewrs-thumb")
+                .join("target")
+                .join("release")
+                .join(THUMB_PROVIDER_DLL_NAME);
+            if dev_dll.is_file() {
+                return Some(dev_dll);
+            }
+        }
+    }
+    None
+}
+
+/// 检查当前用户 `HKCU` 是否已注册 ViewRS 资源管理器缩略图扩展。
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn is_thumbnail_provider_registered() -> bool {
+    let key = format!(r"HKCU\Software\Classes\CLSID\{THUMB_PROVIDER_CLSID}\InprocServer32");
+    let mut cmd = Command::new("reg");
+    cmd.args(["query", &key]);
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.output()
+        .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+}
+
+/// 通过 `regsvr32` 免管理员权限启用或停用 ViewRS Windows 资源管理器缩略图扩展。
+///
+/// 启用时不会覆盖其他已注册的第三方缩略图处理器；停用时仅清理归属本 DLL 的键值。
+#[cfg(target_os = "windows")]
+pub fn set_thumbnail_provider_enabled(enable: bool) -> Result<(), String> {
+    let dll = thumbnail_provider_dll_path()
+        .ok_or_else(|| format!("未找到同级目录的 {THUMB_PROVIDER_DLL_NAME}"))?;
+    let dll_str = dll
+        .to_str()
+        .ok_or_else(|| "缩略图扩展路径包含无效字符".to_owned())?;
+    let mut cmd = Command::new("regsvr32");
+    if enable {
+        cmd.args(["/s", dll_str]);
+    } else {
+        cmd.args(["/s", "/u", dll_str]);
+    }
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let status = cmd
+        .status()
+        .map_err(|err| format!("调用 regsvr32 失败：{err}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("regsvr32 返回异常状态：{status}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

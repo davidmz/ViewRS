@@ -52,7 +52,7 @@ impl ViewRsApp {
 
         let mut assoc_rows = div()
             .id("assoc-grid-scroll")
-            .max_h(px(330.0))
+            .max_h(px(268.0))
             .overflow_y_scroll()
             .flex()
             .flex_col();
@@ -403,6 +403,119 @@ impl ViewRsApp {
                 )
                 .child(assoc_card),
         );
+
+        #[cfg(target_os = "windows")]
+        {
+            let has_thumb_dll = associations::thumbnail_provider_dll_path().is_some();
+            let thumb_enabled = has_thumb_dll && associations::is_thumbnail_provider_registered();
+            let thumb_title = locale.pick(
+                "Windows 资源管理器缩略图",
+                "Windows 檔案總管縮圖",
+                "Windows Explorer Thumbnails",
+                "Windows エクスプローラーのサムネイル",
+            );
+            let thumb_desc = if has_thumb_dll {
+                locale.pick(
+                    "JXL · SVGZ · TGA · PNM · QOI · ICO · 大图 TIFF",
+                    "JXL · SVGZ · TGA · PNM · QOI · ICO · 大圖 TIFF",
+                    "JXL · SVGZ · TGA · PNM · QOI · ICO · Large TIFF",
+                    "JXL · SVGZ · TGA · PNM · QOI · ICO · 大容量 TIFF",
+                )
+            } else {
+                locale.pick(
+                    "未找到 viewrs_thumb.dll",
+                    "找不到 viewrs_thumb.dll",
+                    "viewrs_thumb.dll not found",
+                    "viewrs_thumb.dll が見つかりません",
+                )
+            };
+            let thumb_switch = settings_switch_pill(
+                "assoc-win-thumb-switch",
+                thumb_enabled,
+                palette,
+                primary_fg,
+                |this, _, cx| {
+                    let loc = this.locale();
+                    if associations::thumbnail_provider_dll_path().is_none() {
+                        this.show_toast(
+                            loc.pick(
+                                "未找到 viewrs_thumb.dll",
+                                "找不到 viewrs_thumb.dll",
+                                "viewrs_thumb.dll not found",
+                                "viewrs_thumb.dll が見つかりません",
+                            ),
+                            true,
+                            cx,
+                        );
+                        return;
+                    }
+                    let target = !associations::is_thumbnail_provider_registered();
+                    match associations::set_thumbnail_provider_enabled(target) {
+                        Ok(()) => {
+                            let msg = if target {
+                                loc.pick(
+                                    "已启用资源管理器缩略图",
+                                    "已啟用檔案總管縮圖",
+                                    "Explorer thumbnails enabled",
+                                    "エクスプローラーのサムネイルを有効化しました",
+                                )
+                            } else {
+                                loc.pick(
+                                    "已停用资源管理器缩略图",
+                                    "已停用檔案總管縮圖",
+                                    "Explorer thumbnails disabled",
+                                    "エクスプローラーのサムネイルを無効化しました",
+                                )
+                            };
+                            this.show_toast(msg, false, cx);
+                        }
+                        Err(err) => {
+                            this.show_toast(err, true, cx);
+                        }
+                    }
+                    cx.notify();
+                },
+                cx,
+            );
+            let thumb_row = div()
+                .id("assoc-win-thumb-toggle")
+                .w_full()
+                .px_4()
+                .py_3()
+                .rounded_xl()
+                .bg(rgb(palette.surface_bg))
+                .border_1()
+                .border_color(rgb(palette.border_color))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(palette.text_primary))
+                                .child(thumb_title),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette.text_muted))
+                                .child(thumb_desc),
+                        ),
+                )
+                .child(thumb_switch);
+
+            content = content.child(thumb_row);
+        }
+
         content
     }
 
