@@ -943,6 +943,11 @@ impl ViewRsApp {
             self.show_info = false;
             cx.notify();
         }
+        if event.click_count >= 2 && self.show_ocr_panel {
+            cx.stop_propagation();
+            self.close_ocr_panel(cx);
+            return;
+        }
         if event.click_count >= 2 && self.current_image.is_some() {
             if self.canvas_window_drag_active() {
                 cx.stop_propagation();
