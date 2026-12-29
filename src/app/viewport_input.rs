@@ -606,7 +606,8 @@ impl ViewRsApp {
         cx.notify();
     }
 
-    /// Esc 优先级：退出幻灯片 → 关闭打印弹窗 → 退出全屏 → 关闭信息浮层 → 关闭提示。
+    /// Esc 优先级：退出幻灯片 → 关闭打印弹窗 → 退出全屏 → 关闭信息浮层 → 关闭提示；
+    /// 若无更高优先级操作且启用了 `esc_to_quit`，则保存窗口状态后关闭窗口。
     pub(super) fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
         if self.slideshow_active {
@@ -696,6 +697,11 @@ impl ViewRsApp {
         }
         if self.toast.is_some() {
             self.clear_toast(cx);
+            return;
+        }
+        if self.settings.esc_to_quit {
+            self.save_window_state(window);
+            window.remove_window();
         }
     }
 

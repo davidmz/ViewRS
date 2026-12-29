@@ -1711,6 +1711,49 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
+                                                    .path("icons/x.svg")
+                                                    .size(px(15.0))
+                                                    .text_color(rgb(palette.text_muted)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(palette.text_primary))
+                                                    .child(locale.pick(
+                                                        "按 Esc 关闭窗口",
+                                                        "按 Esc 關閉視窗",
+                                                        "Press Esc to Close",
+                                                        "Esc でウィンドウを閉じる",
+                                                    )),
+                                            ),
+                                    )
+                                    .child(switch_pill(
+                                        "settings-esc-quit-toggle",
+                                        self.settings.esc_to_quit,
+                                        |this, _, cx| {
+                                            this.settings.esc_to_quit = !this.settings.esc_to_quit;
+                                            this.persist_settings();
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .child(cell_divider())
+                            .child(
+                                div()
+                                    .min_h(px(48.0))
+                                    .py_2()
+                                    .px_4()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2p5()
+                                            .child(
+                                                svg()
                                                     .path("icons/plus.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),

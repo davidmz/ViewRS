@@ -471,6 +471,8 @@ pub struct AppSettings {
     pub wheel_action: WheelAction,
     /// 鼠标中键点击行为（无 / 1:1 切换 / 关闭窗口）。
     pub middle_click_action: MiddleClickAction,
+    /// 无弹窗/全屏/浮层时按 Esc 直接关闭窗口（默认 false）。
+    pub esc_to_quit: bool,
     /// 操作工具栏位置（顶部 / 底部）。
     pub toolbar_position: ToolbarPosition,
     /// 启动时的窗口状态（记住上次 / 默认 / 最大化 / 全屏）。
@@ -505,6 +507,7 @@ impl Default for AppSettings {
             transition_mode: TransitionMode::Fade,
             wheel_action: WheelAction::Zoom,
             middle_click_action: MiddleClickAction::None,
+            esc_to_quit: false,
             toolbar_position: ToolbarPosition::Top,
             startup_window_mode: StartupWindowMode::Remember,
             saved_window_bounds: None,
@@ -596,6 +599,7 @@ impl AppSettings {
              transition_mode={}\n\
              wheel_action={}\n\
              middle_click_action={}\n\
+             esc_to_quit={}\n\
              toolbar_position={}\n\
              startup_window_mode={}\n\
              window_bounds={}\n\
@@ -620,6 +624,7 @@ impl AppSettings {
             self.transition_mode.as_key(),
             self.wheel_action.as_key(),
             self.middle_click_action.as_key(),
+            self.esc_to_quit,
             self.toolbar_position.as_key(),
             self.startup_window_mode.as_key(),
             saved_bounds,
@@ -762,6 +767,11 @@ impl AppSettings {
                 "middle_click_action" => {
                     if let Some(a) = MiddleClickAction::from_key(val) {
                         s.middle_click_action = a;
+                    }
+                }
+                "esc_to_quit" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        s.esc_to_quit = b;
                     }
                 }
                 "toolbar_position" => {
@@ -996,6 +1006,7 @@ mod tests {
             transition_mode: TransitionMode::Slide,
             wheel_action: WheelAction::Navigate,
             middle_click_action: MiddleClickAction::CloseWindow,
+            esc_to_quit: true,
             toolbar_position: ToolbarPosition::Bottom,
             startup_window_mode: StartupWindowMode::Maximized,
             saved_window_bounds: Some(SavedWindowBounds {
@@ -1039,6 +1050,17 @@ mod tests {
         let parsed = AppSettings::from_ini(&ini);
         assert!(parsed.nav_buttons_disabled());
         assert!(parsed.nav_buttons_hide_timeout().is_none());
+    }
+
+    #[test]
+    fn esc_to_quit_defaults_false_and_roundtrips() {
+        assert!(!AppSettings::default().esc_to_quit);
+        let parsed = AppSettings::from_ini("esc_to_quit=true\n");
+        assert!(parsed.esc_to_quit);
+        let parsed = AppSettings::from_ini("esc_to_quit=false\n");
+        assert!(!parsed.esc_to_quit);
+        let parsed = AppSettings::from_ini("esc_to_quit=invalid\n");
+        assert!(!parsed.esc_to_quit);
     }
 
     #[test]
