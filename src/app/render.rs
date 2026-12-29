@@ -14,10 +14,10 @@ use super::motion::{CHROME_HIDE_MS, CHROME_REVEAL_MS, INFO_PANEL_MS};
 use super::theme::{TOP_BAR_HEIGHT, ThemeMode, ThemePalette, transition_duration_ms};
 use super::widgets::build_tooltip;
 use crate::actions::{
-    ActualSize, CloseWindow, ConfirmDialog, CopyImage, Escape, FirstImage, FitWindow, LastImage,
-    NextImage, OpenAssociations, OpenEditor, OpenExport, OpenExternalEditor, OpenFile, OpenFolder,
-    PrevImage, PrintImage, QuitApp, ReloadImage, RenameFile, RotateCcw, RotateCw, RunOcr,
-    SelectAllText, ToggleAlwaysOnTop, ToggleAnimation, ToggleCheckerboard, ToggleFilmstrip,
+    ActualSize, CloseWindow, ConfirmDialog, CopyFilePath, CopyImage, Escape, FirstImage, FitWindow,
+    LastImage, NextImage, OpenAssociations, OpenEditor, OpenExport, OpenExternalEditor, OpenFile,
+    OpenFolder, PrevImage, PrintImage, QuitApp, ReloadImage, RenameFile, RotateCcw, RotateCw,
+    RunOcr, SelectAllText, ToggleAlwaysOnTop, ToggleAnimation, ToggleCheckerboard, ToggleFilmstrip,
     ToggleFitOrActual, ToggleFramelessFit, ToggleFullscreen, ToggleInfo, ToggleSlideshow,
     ToggleTheme, ToggleToolbar, TrashImage, ZoomIn, ZoomOut,
 };
@@ -424,6 +424,11 @@ impl Render for ViewRsApp {
                     } else {
                         this.copy_current_to_clipboard(cx);
                     }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyFilePath, _, cx| {
+                if !this.has_modal_dialog() {
+                    this.copy_current_path_to_clipboard(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectAllText, _, cx| {

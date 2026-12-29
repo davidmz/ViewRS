@@ -45,6 +45,8 @@ actions!(
         Escape,
         /// 将当前图片像素复制到系统剪贴板。
         CopyImage,
+        /// 将当前图片文件路径复制到系统剪贴板（Ctrl/Cmd+Shift+C）。
+        CopyFilePath,
         /// 全选当前实况文本（OCR）识别出的全部文字（Ctrl/Cmd+A）。
         SelectAllText,
         /// 打印当前图片（调用跨平台 `src/print.rs` 原生打印）。
@@ -115,6 +117,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new(sec!("o"), OpenFile, context),
         KeyBinding::new(sec!("shift-o"), OpenFolder, context),
         KeyBinding::new(sec!("c"), CopyImage, context),
+        KeyBinding::new(sec!("shift-c"), CopyFilePath, context),
         KeyBinding::new(sec!("a"), SelectAllText, context),
         KeyBinding::new(sec!("p"), PrintImage, context),
         // 翻图与跳转
@@ -146,12 +149,16 @@ pub fn register_keybindings(cx: &mut App) {
         // 查看、刷新、全屏、幻灯片与退出
         KeyBinding::new("f", ToggleFullscreen, context),
         KeyBinding::new("f11", ToggleFullscreen, context),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, context),
         KeyBinding::new("f5", ReloadImage, context),
         KeyBinding::new(sec!("r"), ReloadImage, context),
         KeyBinding::new("f6", ToggleSlideshow, context),
         KeyBinding::new("escape", Escape, context),
         // 文件操作、属性浮层与外观
         KeyBinding::new("delete", TrashImage, context),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-backspace", TrashImage, context),
         KeyBinding::new("i", ToggleInfo, context),
         KeyBinding::new("alt-enter", ToggleInfo, context),
         KeyBinding::new("o", RunOcr, context),

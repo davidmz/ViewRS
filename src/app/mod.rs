@@ -1689,6 +1689,37 @@ impl ViewRsApp {
         }
     }
 
+    fn copy_current_path_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(path) = self.files.get(self.current_index).cloned() else {
+            return;
+        };
+        let path_str = path.to_string_lossy().into_owned();
+        let locale = self.locale();
+        match Clipboard::new().and_then(|mut cb| cb.set_text(path_str)) {
+            Ok(()) => self.show_toast(
+                locale.pick(
+                    "已复制文件路径",
+                    "已複製檔案路徑",
+                    "File path copied",
+                    "ファイルパスをコピーしました",
+                ),
+                false,
+                cx,
+            ),
+            Err(err) => {
+                log::warn!("复制文件路径到剪贴板失败: {err}");
+                let msg = match locale {
+                    Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
+                    Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
+                    Locale::EnUs => format!("Clipboard unavailable: {err}"),
+                    Locale::JaJp => format!("クリップボードを利用できません：{err}"),
+                };
+                self.show_toast(msg, true, cx);
+            }
+        }
+    }
+
     fn trigger_directional_preload(&self) {
         if self.files.len() <= 1 {
             return;

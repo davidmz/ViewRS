@@ -234,6 +234,13 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 tokens: &[Combo("{SEC}+C")],
             },
             ShortcutEntry {
+                label_cn: "复制文件路径",
+                label_tw: "複製檔案路徑",
+                label_en: "Copy File Path",
+                label_ja: "ファイルパスをコピー",
+                tokens: &[Combo("{SEC}+{SHIFT}+C")],
+            },
+            ShortcutEntry {
                 label_cn: "识别文字 (OCR)",
                 label_tw: "辨識文字 (OCR)",
                 label_en: "Recognize Text (OCR)",
