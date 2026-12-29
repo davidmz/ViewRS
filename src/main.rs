@@ -216,6 +216,9 @@ fn main() {
 
     app.run(move |cx: &mut App| {
         actions::register_keybindings(cx);
+        cx.on_action(|_: &actions::QuitApp, cx| {
+            cx.quit();
+        });
 
         let startup_settings = settings::load_settings();
         let window_bounds = resolve_startup_window_bounds(

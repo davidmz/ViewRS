@@ -61,6 +61,8 @@ actions!(
         ToggleTheme,
         /// 切换底部缩略图栏显示。
         ToggleFilmstrip,
+        /// 显示 / 隐藏顶部与底部工具栏（H）。
+        ToggleToolbar,
         /// 播放 / 暂停动图（GIF / WebP）。
         ToggleAnimation,
         /// 打开导出 / 批量格式转换弹窗（Ctrl/Cmd+S）。
@@ -75,6 +77,10 @@ actions!(
         RenameFile,
         /// 切换窗口置顶（Ctrl/Cmd+T）。
         ToggleAlwaysOnTop,
+        /// 关闭当前窗口（Cmd/Ctrl+W）。
+        CloseWindow,
+        /// 退出应用（Cmd/Ctrl+Q）。
+        QuitApp,
         /// 在确认弹窗（如删除确认框）中按 Enter 确认主操作。
         ConfirmDialog,
     ]
@@ -102,6 +108,9 @@ pub fn register_keybindings(cx: &mut App) {
         // 模态弹窗（重命名/设置/打印/导出/编辑/删除确认等）仅保留 Esc 关闭及 Enter 确认（仅限删除确认框），彻底隔离画布单键与组合键。
         KeyBinding::new("escape", Escape, modal_context),
         KeyBinding::new("enter", ConfirmDialog, modal_context),
+        // 全局窗口关闭与退出应用（macOS Cmd+W / Cmd+Q，Windows/Linux Ctrl+W / Ctrl+Q）
+        KeyBinding::new(sec!("w"), CloseWindow, None),
+        KeyBinding::new(sec!("q"), QuitApp, None),
         // 打开文件 / 打开文件夹 / 复制 / 打印（兼容 macOS Cmd 与 Windows/Linux Ctrl）
         KeyBinding::new(sec!("o"), OpenFile, context),
         KeyBinding::new(sec!("shift-o"), OpenFolder, context),
@@ -149,6 +158,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("t", ToggleCheckerboard, context),
         KeyBinding::new("l", ToggleTheme, context),
         KeyBinding::new("g", ToggleFilmstrip, context),
+        KeyBinding::new("h", ToggleToolbar, context),
         KeyBinding::new("space", ToggleAnimation, context),
         KeyBinding::new(sec!("s"), OpenExport, context),
         KeyBinding::new(sec!("e"), OpenEditor, context),

@@ -219,7 +219,7 @@ On macOS, `Ctrl` automatically maps to `Cmd`.
 | **File & Info** | Double-click filename / `F2` | Rename image (preserves extension) |
 | **File & Info** | `Delete` | Move to Recycle Bin / Trash (confirmable with `Enter`) |
 | **Mouse** | Right-click / Middle-click (configurable) | Compact context menu / Middle-click action (default: None) |
-| **Appearance** | `G` / `T` / `L` | Toggle filmstrip / checkerboard / dark-light theme |
+| **Appearance** | `G` / `H` / `T` / `L` | Toggle filmstrip / toolbar / checkerboard / dark-light theme |
 
 ## Building from Source
 
