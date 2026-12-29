@@ -305,6 +305,7 @@ impl ThumbnailCache {
     }
 
     /// 统计 `files` 列表中已生成缩略图的图片数量。
+    #[cfg(test)]
     #[must_use]
     pub fn loaded_count_for(&self, files: &[PathBuf]) -> usize {
         let Ok(guard) = self.entries.lock() else {
@@ -512,23 +513,34 @@ impl Preloader {
 
 /// 后台缩略图加载队列：从当前索引出发，尽快补齐当前文件夹内的全部缩略图。
 pub struct ThumbnailLoader {
-    tx: mpsc::Sender<Vec<PathBuf>>,
+    tx: mpsc::Sender<(u64, Vec<PathBuf>)>,
     _worker: Option<thread::JoinHandle<()>>,
+    scheduled_gen: Arc<AtomicU64>,
+    completed_gen: Arc<AtomicU64>,
 }
 
 impl ThumbnailLoader {
     /// 启动后台缩略图解码线程。
     #[must_use]
     pub fn new(thumbs: ThumbnailCache, full_cache: ImageCache) -> Self {
-        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+        let (tx, rx) = mpsc::channel::<(u64, Vec<PathBuf>)>();
+        let scheduled_gen = Arc::new(AtomicU64::new(0));
+        let completed_gen = Arc::new(AtomicU64::new(0));
+        let worker_completed = Arc::clone(&completed_gen);
         let handle = thread::Builder::new()
             .name("viewrs-thumbnails".to_owned())
             .spawn(move || {
-                while let Ok(mut queue) = rx.recv() {
-                    while let Ok(newer) = rx.try_recv() {
-                        queue = newer;
-                    }
-                    for path in queue {
+                while let Ok((mut batch_gen, batch)) = rx.recv() {
+                    let mut queue: VecDeque<PathBuf> = batch.into();
+                    loop {
+                        // 每处理一张前都检查是否有更新批次，有则立即放弃旧目录剩余工作。
+                        while let Ok((newer_gen, newer)) = rx.try_recv() {
+                            batch_gen = newer_gen;
+                            queue = newer.into();
+                        }
+                        let Some(path) = queue.pop_front() else {
+                            break;
+                        };
                         if thumbs.contains(&path) {
                             continue;
                         }
@@ -559,6 +571,8 @@ impl ThumbnailLoader {
                             }
                         }
                     }
+                    // 批次完成与缓存驻留相互独立：即使全部解码失败，也要标记该批次已排空，供 UI 停止轮询。
+                    worker_completed.store(batch_gen, Ordering::Release);
                 }
             })
             .ok();
@@ -566,14 +580,26 @@ impl ThumbnailLoader {
         Self {
             tx,
             _worker: handle,
+            scheduled_gen,
+            completed_gen,
         }
+    }
+
+    /// 后台工作线程是否已排空最新调度的批次（不依赖缓存是否仍保留全部条目）。
+    #[must_use]
+    pub fn is_idle(&self) -> bool {
+        self.completed_gen.load(Ordering::Acquire) >= self.scheduled_gen.load(Ordering::Acquire)
     }
 
     /// 按从 `current_index` 向两侧辐射的优先级调度文件夹内全部图片缩略图解码。
     pub fn schedule(&self, files: &[PathBuf], current_index: usize) {
         let order = build_thumbnail_order(files, current_index);
         if !order.is_empty() {
-            let _ = self.tx.send(order);
+            let batch_gen = self.scheduled_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            if self.tx.send((batch_gen, order)).is_err() {
+                // 工作线程未启动或已退出：直接标记该批次完成，避免永久处于忙碌状态。
+                self.completed_gen.store(batch_gen, Ordering::Release);
+            }
         }
     }
 }
@@ -675,6 +701,28 @@ mod tests {
         thumbs.invalidate_path(&p);
         assert_eq!(thumbs.revision(), 2);
         assert!(!thumbs.contains(&p));
+    }
+
+    #[test]
+    fn thumbnail_loader_becomes_idle_after_batch_completes() {
+        let thumbs = ThumbnailCache::default();
+        let full = ImageCache::new(2, 1024 * 1024);
+        let loader = ThumbnailLoader::new(thumbs, full);
+        assert!(loader.is_idle());
+
+        let files: Vec<PathBuf> = (0..4)
+            .map(|i| PathBuf::from(format!("viewrs-missing-thumb-{i}.png")))
+            .collect();
+        loader.schedule(&files, 0);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !loader.is_idle() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "thumbnail loader never became idle"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     #[test]

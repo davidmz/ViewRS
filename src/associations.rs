@@ -7,7 +7,7 @@
 //! - **Linux**：通过 `xdg-mime` 按扩展名对应的 MIME 类型读写当前用户默认打开方式。
 //! - **macOS**：展示支持格式列表并引导在访达中设置默认打开方式。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -189,11 +189,59 @@ fn parse_cache_content(
     if age_secs >= max_age.as_secs() {
         return None;
     }
-    let body: String = lines.collect::<Vec<_>>().join("\n");
-    if body.trim().is_empty() {
+
+    let mut seen = BTreeMap::<String, (bool, bool, String)>::new();
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() != 4 {
+            return None;
+        }
+        let ext = parts[0].to_ascii_lowercase();
+        if !supported.iter().any(|&candidate| candidate == ext) {
+            return None;
+        }
+        let registered = match parts[1] {
+            "1" => true,
+            "0" => false,
+            _ => return None,
+        };
+        let is_default = match parts[2] {
+            "1" => true,
+            "0" => false,
+            _ => return None,
+        };
+        if seen.contains_key(&ext) {
+            return None;
+        }
+        let handler = parts[3].trim();
+        let current_handler = if handler.is_empty() {
+            "未设置".to_owned()
+        } else {
+            handler.to_owned()
+        };
+        seen.insert(ext, (registered, is_default, current_handler));
+    }
+
+    // 缓存必须完整覆盖当前构建支持的全部扩展名，否则视为损坏并重新实时探测。
+    if !supported.iter().all(|&ext| seen.contains_key(ext)) {
         return None;
     }
-    Some(parse_windows_inspect_output(&body, supported))
+
+    let mut items = Vec::with_capacity(supported.len());
+    for &ext in supported {
+        let (registered, is_default, current_handler) = seen.get(ext)?.clone();
+        items.push(ExtensionStatus {
+            ext,
+            format_label: format_label_for(ext),
+            registered,
+            is_default,
+            current_handler,
+        });
+    }
+    Some(items)
 }
 
 /// 读取当前系统对全部受支持图片扩展名的默认打开方式与 ViewRS 注册状态。
@@ -497,6 +545,7 @@ fn apply_windows(selected: &BTreeSet<String>) -> Result<ApplyReport, String> {
     let script = r#"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
 $exe = $env:VIEWRS_ASSOC_EXE
 $allExts = ($env:VIEWRS_ASSOC_ALL -split ',') | Where-Object { $_ -ne '' }
 $selSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -532,7 +581,6 @@ foreach ($ext in $allExts) {
   $extKey = "HKCU:\Software\Classes\$dot"
 
   if ($selSet.Contains($ext)) {
-    $regCount++
     New-Item -Path (Join-Path $progKey 'DefaultIcon') -Force | Out-Null
     New-Item -Path (Join-Path $progKey 'shell\open\command') -Force | Out-Null
     Set-ItemProperty -Path $progKey -Name '(default)' -Value ("ViewRS " + $ext.ToUpperInvariant() + " 图像")
@@ -607,18 +655,57 @@ foreach ($ext in $allExts) {
     } else {
       $confirmCount++
     }
+    $regCount++
   } else {
-    $unregCount++
-    Remove-ItemProperty -Path $capAssoc -Name $dot -ErrorAction SilentlyContinue
-    Remove-ItemProperty -Path $openWith -Name $progId -ErrorAction SilentlyContinue
-    Remove-ItemProperty -Path $appTypesPath -Name $dot -ErrorAction SilentlyContinue
+    $changed = $false
+    if (Test-Path $capAssoc) {
+      $capNames = (Get-ItemProperty -Path $capAssoc -ErrorAction SilentlyContinue).PSObject.Properties.Name
+      if ($capNames -contains $dot) {
+        Remove-ItemProperty -Path $capAssoc -Name $dot -ErrorAction Stop
+        $changed = $true
+      }
+    }
+    if (Test-Path $openWith) {
+      $owNames = (Get-ItemProperty -Path $openWith -ErrorAction SilentlyContinue).PSObject.Properties.Name
+      if ($owNames -contains $progId) {
+        Remove-ItemProperty -Path $openWith -Name $progId -ErrorAction Stop
+        $changed = $true
+      }
+    }
+    if (Test-Path $appTypesPath) {
+      $typeNames = (Get-ItemProperty -Path $appTypesPath -ErrorAction SilentlyContinue).PSObject.Properties.Name
+      if ($typeNames -contains $dot) {
+        Remove-ItemProperty -Path $appTypesPath -Name $dot -ErrorAction Stop
+        $changed = $true
+      }
+    }
     if (Test-Path $extKey) {
       $cur = (Get-ItemProperty $extKey -ErrorAction SilentlyContinue).'(default)'
       if ($cur -eq $progId) {
-        Remove-ItemProperty -Path $extKey -Name '(default)' -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path $extKey -Name '(default)' -ErrorAction Stop
+        $changed = $true
       }
     }
-    Remove-Item -Path $progKey -Recurse -Force -ErrorAction SilentlyContinue
+    $ucStillViewrs = $false
+    foreach ($ucPath in @(
+      "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$dot\UserChoiceLatest\ProgId",
+      "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$dot\UserChoice"
+    )) {
+      if (Test-Path $ucPath) {
+        $ucVal = (Get-ItemProperty $ucPath -ErrorAction SilentlyContinue).ProgId
+        if (-not $ucVal) {
+          $ucVal = (Get-ItemProperty $ucPath -ErrorAction SilentlyContinue).'(default)'
+        }
+        if ($ucVal -eq $progId) { $ucStillViewrs = $true }
+      }
+    }
+    if ((Test-Path $progKey) -and (-not $ucStillViewrs)) {
+      Remove-Item -Path $progKey -Recurse -Force -ErrorAction Stop
+      $changed = $true
+    }
+    if ($changed) {
+      $unregCount++
+    }
   }
 }
 
@@ -677,13 +764,20 @@ fn inspect_linux() -> Vec<ExtensionStatus> {
 
 #[cfg(target_os = "linux")]
 fn apply_linux(selected: &BTreeSet<String>) -> Result<ApplyReport, String> {
-    let mut reg_count = 0usize;
-    let mut mimes = BTreeSet::new();
+    // 按 MIME 分组：共享同一 MIME 的扩展名（如 jpg/jpeg）只写入一次。
+    let mut mimes = BTreeMap::<&'static str, usize>::new();
     for ext in selected {
-        mimes.insert(mime_for_ext(ext));
-        reg_count += 1;
+        *mimes.entry(mime_for_ext(ext)).or_insert(0) += 1;
     }
-    for mime in mimes {
+
+    let mut registered_count = 0usize;
+    let mut immediate_default_count = 0usize;
+    for (mime, ext_count) in mimes {
+        let current = query_linux_default(mime);
+        if current.contains("viewrs") {
+            // 已经是 ViewRS 默认打开方式：无实际变更，不重复写入也不计数。
+            continue;
+        }
         let status = Command::new("xdg-mime")
             .args(["default", "viewrs.desktop", mime])
             .status()
@@ -691,14 +785,207 @@ fn apply_linux(selected: &BTreeSet<String>) -> Result<ApplyReport, String> {
         if !status.success() {
             return Err(format!("xdg-mime 设置 {mime} 失败"));
         }
+        registered_count += ext_count;
+        immediate_default_count += ext_count;
     }
-    let total = scanner::supported_extensions().len();
+
+    // 对未勾选但当前仍由 ViewRS 默认打开的 MIME，移除用户 mimeapps.list 中的 viewrs.desktop 条目。
+    let selected_mimes: BTreeSet<&'static str> =
+        selected.iter().map(|ext| mime_for_ext(ext)).collect();
+    let mut deselected_mimes = BTreeMap::<&'static str, usize>::new();
+    for ext in scanner::supported_extensions() {
+        if selected.contains(ext) {
+            continue;
+        }
+        let mime = mime_for_ext(ext);
+        if selected_mimes.contains(mime) {
+            continue;
+        }
+        *deselected_mimes.entry(mime).or_insert(0) += 1;
+    }
+
+    let mut unregistered_count = 0usize;
+    if !deselected_mimes.is_empty() {
+        let mut removable = Vec::<(&'static str, usize)>::new();
+        for (&mime, &ext_count) in &deselected_mimes {
+            if query_linux_default(mime).contains("viewrs") {
+                removable.push((mime, ext_count));
+            }
+        }
+        if !removable.is_empty()
+            && let Some(path) = mimeapps_list_path()
+        {
+            let mut content = match fs::read_to_string(&path) {
+                Ok(content) => content,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(err) => return Err(format!("读取 mimeapps.list 失败：{err}")),
+            };
+            let original = content.clone();
+            for (mime, ext_count) in removable {
+                let (next, removed) = remove_viewrs_from_mimeapps_content(&content, &[mime]);
+                if removed > 0 {
+                    content = next;
+                    unregistered_count += ext_count;
+                }
+            }
+            if content != original {
+                write_mimeapps_atomic(&path, &content)?;
+            }
+        }
+    }
+
     Ok(ApplyReport {
-        registered_count: reg_count,
-        unregistered_count: total.saturating_sub(reg_count),
-        immediate_default_count: reg_count,
+        registered_count,
+        unregistered_count,
+        immediate_default_count,
         needs_os_confirm_count: 0,
     })
+}
+
+#[cfg(target_os = "linux")]
+fn query_linux_default(mime: &str) -> String {
+    Command::new("xdg-mime")
+        .args(["query", "default", mime])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+fn mimeapps_list_path() -> Option<PathBuf> {
+    if let Some(config_home) = std::env::var_os("XDG_CONFIG_HOME")
+        && !config_home.is_empty()
+    {
+        return Some(PathBuf::from(config_home).join("mimeapps.list"));
+    }
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join(".config").join("mimeapps.list"))
+}
+
+#[cfg(target_os = "linux")]
+static MIMEAPPS_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(target_os = "linux")]
+fn write_mimeapps_atomic(path: &std::path::Path, content: &str) -> Result<(), String> {
+    // 若 `mimeapps.list` 是符号链接，先解析到真实目标再原子替换，避免把用户的点文件符号链接替换掉。
+    let target = if path.exists() {
+        fs::canonicalize(path).map_err(|err| format!("无法解析 mimeapps.list 符号链接：{err}"))?
+    } else {
+        path.to_path_buf()
+    };
+    let parent = target
+        .parent()
+        .ok_or_else(|| "无效的 mimeapps.list 路径".to_owned())?;
+    fs::create_dir_all(parent).map_err(|err| format!("无法创建配置目录：{err}"))?;
+    const MAX_TEMP_ATTEMPTS: usize = 8;
+    let mut created_path: Option<PathBuf> = None;
+    let mut last_exists_err: Option<std::io::Error> = None;
+    for _ in 0..MAX_TEMP_ATTEMPTS {
+        let seq = MIMEAPPS_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate = parent.join(format!(".mimeapps.list.tmp-{}-{seq}", std::process::id()));
+        match write_new_private_file(&candidate, content.as_bytes()) {
+            Ok(()) => {
+                created_path = Some(candidate);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_exists_err = Some(err);
+            }
+            Err(err) => {
+                return Err(format!("写入 mimeapps.list 临时文件失败：{err}"));
+            }
+        }
+    }
+    let Some(tmp_path) = created_path else {
+        let detail = last_exists_err.map_or_else(|| "未知错误".to_owned(), |err| err.to_string());
+        return Err(format!("无法创建唯一的 mimeapps.list 临时文件：{detail}"));
+    };
+    if let Err(err) = fs::rename(&tmp_path, &target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("更新 mimeapps.list 失败：{err}"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn write_new_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    if let Err(err) = file.write_all(bytes) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(err);
+    }
+    if let Err(err) = file.sync_all() {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// 从 `mimeapps.list` 的 `[Default Applications]` 节中移除指定 MIME 的 `viewrs.desktop` 条目。
+///
+/// 返回更新后的文本与被移除的 MIME 条目数量；若同一行还包含其他默认程序则保留其余条目。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn remove_viewrs_from_mimeapps_content(content: &str, mimes: &[&str]) -> (String, usize) {
+    let mut out = String::new();
+    let mut in_default_section = false;
+    let mut removed = 0usize;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_default_section = trimmed == "[Default Applications]";
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if in_default_section
+            && let Some((key, value)) = line.split_once('=')
+            && mimes
+                .iter()
+                .any(|mime| key.trim().eq_ignore_ascii_case(mime))
+        {
+            let original: Vec<&str> = value
+                .split(';')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .collect();
+            let kept: Vec<&str> = original
+                .iter()
+                .copied()
+                .filter(|entry| !entry.eq_ignore_ascii_case("viewrs.desktop"))
+                .collect();
+            if kept.len() != original.len() {
+                removed += 1;
+                if kept.is_empty() {
+                    continue;
+                }
+                out.push_str(key.trim());
+                out.push('=');
+                out.push_str(&kept.join(";"));
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    (out, removed)
 }
 
 #[cfg(target_os = "macos")]
@@ -1142,6 +1429,32 @@ mod tests {
     }
 
     #[test]
+    fn mimeapps_helper_removes_only_viewrs_entries_in_default_section() {
+        let content = "[Default Applications]\nimage/png=viewrs.desktop\nimage/jpeg=viewrs.desktop;eog.desktop\nimage/gif=eog.desktop\n[Added Associations]\nimage/webp=viewrs.desktop\n";
+        let (updated, removed) = remove_viewrs_from_mimeapps_content(
+            content,
+            &["image/png", "image/jpeg", "image/webp"],
+        );
+        assert_eq!(removed, 2);
+        assert_eq!(
+            updated,
+            "[Default Applications]\nimage/jpeg=eog.desktop\nimage/gif=eog.desktop\n[Added Associations]\nimage/webp=viewrs.desktop\n"
+        );
+    }
+
+    #[test]
+    fn mimeapps_helper_is_noop_when_no_matching_viewrs_entry() {
+        let content = "[Default Applications]\nimage/png=eog.desktop\nimage/jpeg=viewrs.desktop\n";
+        let (updated, removed) = remove_viewrs_from_mimeapps_content(content, &["image/png"]);
+        assert_eq!(removed, 0);
+        assert_eq!(updated, content);
+        let (empty_updated, empty_removed) =
+            remove_viewrs_from_mimeapps_content("", &["image/png"]);
+        assert_eq!(empty_removed, 0);
+        assert!(empty_updated.is_empty());
+    }
+
+    #[test]
     fn disk_cache_roundtrip_and_24h_expiry() {
         let items = vec![
             ExtensionStatus {
@@ -1169,5 +1482,54 @@ mod tests {
             &["jpg", "png"],
         );
         assert!(expired.is_none());
+    }
+
+    #[test]
+    fn incomplete_or_truncated_cache_returns_none() {
+        let items = vec![
+            ExtensionStatus {
+                ext: "jpg",
+                format_label: "JPEG",
+                registered: true,
+                is_default: false,
+                current_handler: "照片".to_owned(),
+            },
+            ExtensionStatus {
+                ext: "png",
+                format_label: "PNG",
+                registered: true,
+                is_default: true,
+                current_handler: "ViewRS".to_owned(),
+            },
+        ];
+        let full = format_cache_content(1_000_000, &items);
+        assert!(parse_cache_content(&full, 1_000_000, ASSOC_CACHE_TTL, &["jpg", "png"]).is_some());
+
+        // 缺少 png 行：不完整缓存必须返回 None。
+        let missing_row = "TS\t1000000\njpg\t1\t0\t照片\n";
+        assert!(
+            parse_cache_content(missing_row, 1_000_000, ASSOC_CACHE_TTL, &["jpg", "png"]).is_none()
+        );
+
+        // 标志位非法：格式损坏必须返回 None。
+        let bad_flag = "TS\t1000000\njpg\t1\t0\t照片\npng\tyes\t1\tViewRS\n";
+        assert!(
+            parse_cache_content(bad_flag, 1_000_000, ASSOC_CACHE_TTL, &["jpg", "png"]).is_none()
+        );
+
+        // 字段缺失（被截断的行）。
+        let truncated_line = "TS\t1000000\njpg\t1\t0\t照片\npng\t1\t1\n";
+        assert!(
+            parse_cache_content(truncated_line, 1_000_000, ASSOC_CACHE_TTL, &["jpg", "png"])
+                .is_none()
+        );
+
+        // 文件本身被截断在中途（按字符边界截断，避免切片落在多字节字符中间）。
+        let mut cut_len = full.len() / 2;
+        while cut_len > 0 && !full.is_char_boundary(cut_len) {
+            cut_len -= 1;
+        }
+        let cut = &full[..cut_len];
+        assert!(parse_cache_content(cut, 1_000_000, ASSOC_CACHE_TTL, &["jpg", "png"]).is_none());
     }
 }

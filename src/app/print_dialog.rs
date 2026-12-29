@@ -8,10 +8,10 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, img, px, rgb, svg,
 };
 
-use super::ViewRsApp;
 use super::theme::{ThemeMode, ThemePalette};
 use super::widgets::print_segment_btn;
-use crate::decoder::DecodedImage;
+use super::{PICKER_PAGE_SIZE, ViewRsApp};
+use crate::decoder::{DecodedImage, Rotation};
 use crate::i18n::Locale;
 use crate::print;
 
@@ -29,11 +29,12 @@ impl ViewRsApp {
         );
         self.print_selected.clear();
         self.print_selected.insert(self.current_index);
+        self.print_picker_page = self.current_index / PICKER_PAGE_SIZE;
         self.print_preview_cursor = 0;
+        self.print_preview_gen = self.print_preview_gen.wrapping_add(1);
         self.print_preview_image = Some(Arc::clone(image));
         self.print_show_picker = false;
         self.show_print_dialog = true;
-        self.print_submitting = false;
         self.printers_loading = true;
         cx.notify();
 
@@ -81,6 +82,8 @@ impl ViewRsApp {
     }
 
     fn refresh_print_preview_image(&mut self, cx: &mut Context<Self>) {
+        self.print_preview_gen = self.print_preview_gen.wrapping_add(1);
+        let generation = self.print_preview_gen;
         let indices = self.selected_print_indices();
         if indices.is_empty() {
             self.print_preview_cursor = 0;
@@ -109,6 +112,9 @@ impl ViewRsApp {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
+                if !app.show_print_dialog || app.print_preview_gen != generation {
+                    return;
+                }
                 let current_indices = app.selected_print_indices();
                 if current_indices.get(app.print_preview_cursor) == Some(&target_idx)
                     && let Ok(img) = result
@@ -122,9 +128,12 @@ impl ViewRsApp {
     }
 
     pub(super) fn close_print_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.print_submitting {
+            return;
+        }
         if self.show_print_dialog {
             self.show_print_dialog = false;
-            self.print_submitting = false;
+            self.print_preview_gen = self.print_preview_gen.wrapping_add(1);
             self.print_show_picker = false;
             let old_preview = self.print_preview_image.take();
             self.drop_preview_texture_if_unique(old_preview, cx);
@@ -152,35 +161,44 @@ impl ViewRsApp {
             );
             return;
         }
-        let jobs: Vec<(usize, PathBuf)> = indices
-            .into_iter()
-            .filter_map(|i| self.files.get(i).cloned().map(|p| (i, p)))
-            .collect();
         let current_idx = self.current_index;
-        let current_img = self.load_current_full_image();
-        let cache = self.cache.clone();
+        let current_turns = self.rotation_turns % 4;
+        let items: Vec<(PathBuf, u8)> = indices
+            .into_iter()
+            .filter_map(|i| {
+                let path = self.files.get(i).cloned()?;
+                let turns = if i == current_idx { current_turns } else { 0 };
+                Some((path, turns))
+            })
+            .collect();
         let settings = self.print_settings.clone();
+        let cache = self.cache.clone();
         self.print_submitting = true;
         cx.notify();
 
         let task = cx.background_executor().spawn(async move {
-            let mut images = Vec::with_capacity(jobs.len());
-            for (idx, path) in jobs {
-                if idx == current_idx
-                    && let Some(ref cur) = current_img
-                {
-                    images.push(Arc::clone(cur));
-                    continue;
-                }
-                match cache.get_or_decode(&path) {
-                    Ok(decoded) => images.push(decoded),
-                    Err(err) => {
-                        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("图片");
-                        return Err(print::PrintError::CommandFailed(format!(
-                            "读取「{name}」失败：{err}"
-                        )));
+            let mut images = Vec::with_capacity(items.len());
+            for (path, turns) in items {
+                let turns = turns % 4;
+                let decoded = if let Some(cached) = cache.get_rotated(&path, turns) {
+                    cached
+                } else {
+                    let base = match cache.get_or_decode(&path) {
+                        Ok(decoded) => decoded,
+                        Err(err) => {
+                            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("图片");
+                            return Err(print::PrintError::CommandFailed(format!(
+                                "读取「{name}」失败：{err}"
+                            )));
+                        }
+                    };
+                    let mut rotated = base;
+                    for _ in 0..turns {
+                        rotated = Arc::new(rotated.rotated(Rotation::Cw90));
                     }
-                }
+                    rotated
+                };
+                images.push(decoded);
             }
             print::print_images_with_settings(&images, &settings)
         });
@@ -192,9 +210,11 @@ impl ViewRsApp {
                 app.mark_active();
                 match result {
                     Ok(message) => {
+                        app.print_preview_gen = app.print_preview_gen.wrapping_add(1);
                         app.show_print_dialog = false;
                         app.print_show_picker = false;
-                        app.print_preview_image = None;
+                        let old_preview = app.print_preview_image.take();
+                        app.drop_preview_texture_if_unique(old_preview, cx);
                         app.show_toast(message, false, cx);
                     }
                     Err(err) => {
@@ -668,6 +688,10 @@ impl ViewRsApp {
                 .child(range_row);
 
             if self.print_show_picker {
+                let page_count = self.files.len().div_ceil(PICKER_PAGE_SIZE).max(1);
+                let page = self.print_picker_page.min(page_count - 1);
+                let window_start = page * PICKER_PAGE_SIZE;
+                let window_end = (window_start + PICKER_PAGE_SIZE).min(self.files.len());
                 let mut picker = div()
                     .id("print-file-picker")
                     .max_h(px(110.0))
@@ -680,7 +704,79 @@ impl ViewRsApp {
                     .bg(rgb(palette.canvas_bg))
                     .border_1()
                     .border_color(rgb(palette.border_color));
-                for (idx, path) in self.files.iter().enumerate() {
+                if page_count > 1 {
+                    let prev_page = page.saturating_sub(1);
+                    let next_page = (page + 1).min(page_count - 1);
+                    let mut prev_btn = div()
+                        .id("print-picker-prev")
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(palette.border_color))
+                        .text_color(rgb(if page > 0 {
+                            palette.text_primary
+                        } else {
+                            palette.text_muted
+                        }))
+                        .child("‹");
+                    if page > 0 {
+                        prev_btn = prev_btn
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.print_picker_page = prev_page;
+                                cx.notify();
+                            }));
+                    }
+                    let mut next_btn = div()
+                        .id("print-picker-next")
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(palette.border_color))
+                        .text_color(rgb(if page + 1 < page_count {
+                            palette.text_primary
+                        } else {
+                            palette.text_muted
+                        }))
+                        .child("›");
+                    if page + 1 < page_count {
+                        next_btn = next_btn
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.print_picker_page = next_page;
+                                cx.notify();
+                            }));
+                    }
+                    picker = picker.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(rgb(palette.text_muted))
+                            .child(prev_btn)
+                            .child(format!(
+                                "{}–{} / {}",
+                                window_start + 1,
+                                window_end,
+                                self.files.len()
+                            ))
+                            .child(next_btn),
+                    );
+                }
+                for idx in window_start..window_end {
+                    let Some(path) = self.files.get(idx) else {
+                        continue;
+                    };
                     let checked = self.print_selected.contains(&idx);
                     let name = path
                         .file_name()

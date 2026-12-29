@@ -1,5 +1,6 @@
 //! 设置中心框架、文件关联管理、自动更新检查与更新日志弹窗。
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,10 +30,14 @@ impl ViewRsApp {
                 .await;
             let should_check = this
                 .update(cx, |app, _cx| {
-                    app.settings.auto_check_updates
+                    let should = app.settings.auto_check_updates
                         && app.available_update.is_none()
                         && !app.update_checking
-                        && updater::should_auto_check_now()
+                        && updater::should_auto_check_now();
+                    if should {
+                        app.update_checking = true;
+                    }
+                    should
                 })
                 .unwrap_or(false);
             if !should_check {
@@ -43,14 +48,16 @@ impl ViewRsApp {
                 .background_executor()
                 .spawn(async move { updater::check_for_updates() })
                 .await;
-            if let Ok(Some(info)) = result {
-                let _ = this.update(cx, |app, cx| {
-                    if app.settings.auto_check_updates && app.available_update.is_none() {
-                        app.available_update = Some(info);
-                        cx.notify();
-                    }
-                });
-            }
+            let _ = this.update(cx, |app, cx| {
+                app.update_checking = false;
+                if let Ok(Some(info)) = result
+                    && app.settings.auto_check_updates
+                    && app.available_update.is_none()
+                {
+                    app.available_update = Some(info);
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -239,6 +246,9 @@ impl ViewRsApp {
         self.theme = ThemeMode::Dark;
         self.show_checkerboard = self.settings.show_checkerboard;
         self.show_filmstrip = self.settings.show_filmstrip;
+        if !self.show_filmstrip {
+            self.thumb_poll_generation = self.thumb_poll_generation.wrapping_add(1);
+        }
         settings::save_settings(&self.settings);
         let locale = self.locale();
         self.show_toast(
@@ -307,17 +317,49 @@ impl ViewRsApp {
         }
         self.settings.sort_field = field;
         self.settings.sort_ascending = ascending;
+        self.sort_generation = self.sort_generation.wrapping_add(1);
+        let generation = self.sort_generation;
         if self.files.len() >= 2 {
+            let metadata_sort = matches!(
+                field,
+                SortField::Modified | SortField::Created | SortField::Size
+            );
+            if metadata_sort && self.files.len() > 64 {
+                let mut sorted = self.files.clone();
+                let scan_gen = self.scan_generation;
+                let task = cx.background_executor().spawn(async move {
+                    crate::scanner::sort_paths(&mut sorted, field, ascending);
+                    sorted
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let sorted = task.await;
+                    let _ = this.update_in(cx, |app, window, cx| {
+                        if app.sort_generation != generation || app.scan_generation != scan_gen {
+                            return;
+                        }
+                        let active_path = app.files.get(app.current_index).cloned();
+                        let export_paths = app.capture_selected_paths(&app.export_selected);
+                        let print_paths = app.capture_selected_paths(&app.print_selected);
+                        app.files = sorted;
+                        app.export_selected = app.remap_selected_paths(&export_paths);
+                        app.print_selected = app.remap_selected_paths(&print_paths);
+                        app.sync_index_after_sort(active_path.as_deref());
+                        app.trigger_directional_preload();
+                        if app.show_filmstrip {
+                            app.thumb_loader.schedule(&app.files, app.current_index);
+                            app.start_thumb_watcher(window, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                self.persist_settings();
+                cx.notify();
+                return;
+            }
             let current_path = self.files.get(self.current_index).cloned();
             crate::scanner::sort_paths(&mut self.files, field, ascending);
-            if let Some(target) = current_path
-                && let Some(new_idx) = self.files.iter().position(|p| p == &target)
-            {
-                self.current_index = new_idx;
-                self.filmstrip_anim_pos = new_idx as f32;
-                self.filmstrip_anim_vel = 0.0;
-                self.filmstrip_anim_last_tick = None;
-            }
+            self.sync_index_after_sort(current_path.as_deref());
             self.trigger_directional_preload();
             if self.show_filmstrip {
                 self.thumb_loader.schedule(&self.files, self.current_index);
@@ -326,6 +368,17 @@ impl ViewRsApp {
         }
         self.persist_settings();
         cx.notify();
+    }
+
+    fn sync_index_after_sort(&mut self, target: Option<&Path>) {
+        if let Some(target) = target
+            && let Some(new_idx) = self.files.iter().position(|path| path.as_path() == target)
+        {
+            self.current_index = new_idx;
+            self.filmstrip_anim_pos = new_idx as f32;
+            self.filmstrip_anim_vel = 0.0;
+            self.filmstrip_anim_last_tick = None;
+        }
     }
 
     fn render_sort_dropdown_popover(

@@ -1,6 +1,7 @@
 //! 视口缩放/适应、无边框贴合置顶模式、键鼠手势输入与窗口置顶控制。
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -71,11 +72,15 @@ impl ViewRsApp {
         let Some(path) = self.files.get(self.current_index).cloned() else {
             return;
         };
+        if self.displayed_path.as_deref() != Some(path.as_path()) {
+            return;
+        }
         let turns = self.rotation_turns;
         self.full_res_loading_gen = Some(generation);
 
+        let path_for_task = path.clone();
         let task = cx.background_executor().spawn(async move {
-            let mut full = decoder::decode_file_for_display_full(&path)?;
+            let mut full = decoder::decode_file_for_display_full(&path_for_task)?;
             for _ in 0..(turns % 4) {
                 full = full.rotated(Rotation::Cw90);
             }
@@ -87,9 +92,12 @@ impl ViewRsApp {
             let _ = this.update(cx, |app, cx| {
                 if app.load_generation != generation
                     || app.rotation_turns != turns
+                    || app.displayed_path.as_deref() != Some(path.as_path())
                     || app.viewport.mode() == FitMode::FitWindow
                 {
-                    app.full_res_loading_gen = None;
+                    if app.full_res_loading_gen == Some(generation) {
+                        app.full_res_loading_gen = None;
+                    }
                     if let Ok(stale) = result {
                         Self::drop_decoded_textures(&stale, cx);
                     }
@@ -842,36 +850,50 @@ impl ViewRsApp {
         self.mark_active();
         let target = !self.always_on_top;
         self.always_on_top = target;
+        let generation = self.always_on_top_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let generation_guard = Arc::clone(&self.always_on_top_gen);
         cx.notify();
 
-        let task = cx
-            .background_executor()
-            .spawn(async move { apply_window_always_on_top(target) });
+        let task = cx.background_executor().spawn(async move {
+            #[cfg(target_os = "windows")]
+            let _serial = ALWAYS_ON_TOP_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if generation_guard.load(Ordering::Acquire) != generation {
+                return Ok(());
+            }
+            apply_window_always_on_top(target)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(()) => {
-                    let locale = app.locale();
-                    let msg = if target {
-                        locale.pick(
-                            "窗口已置顶",
-                            "視窗已置頂",
-                            "Always on top enabled",
-                            "常に手前に表示します",
-                        )
-                    } else {
-                        locale.pick(
-                            "已取消置顶",
-                            "已取消置頂",
-                            "Always on top disabled",
-                            "常に手前に表示を解除しました",
-                        )
-                    };
-                    app.show_toast(msg, false, cx);
+            let _ = this.update(cx, |app, cx| {
+                if app.always_on_top_gen.load(Ordering::Acquire) != generation {
+                    return;
                 }
-                Err(err) => {
-                    app.always_on_top = !target;
-                    app.show_toast(err, true, cx);
+                match result {
+                    Ok(()) => {
+                        let locale = app.locale();
+                        let msg = if target {
+                            locale.pick(
+                                "窗口已置顶",
+                                "視窗已置頂",
+                                "Always on top enabled",
+                                "常に手前に表示します",
+                            )
+                        } else {
+                            locale.pick(
+                                "已取消置顶",
+                                "已取消置頂",
+                                "Always on top disabled",
+                                "常に手前に表示を解除しました",
+                            )
+                        };
+                        app.show_toast(msg, false, cx);
+                    }
+                    Err(err) => {
+                        app.always_on_top = !target;
+                        app.show_toast(err, true, cx);
+                    }
                 }
             });
         })
@@ -1107,6 +1129,10 @@ impl ViewRsApp {
         self.last_mouse_pos = None;
     }
 }
+
+/// 序列化 Windows 端置顶切换，避免快速连按时 PowerShell 调用乱序生效。
+#[cfg(target_os = "windows")]
+static ALWAYS_ON_TOP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 切换当前 ViewRS 窗口的置顶状态（零 `unsafe`，Windows 原生 `SetWindowPos` / Linux `wmctrl`）。
 fn apply_window_always_on_top(enabled: bool) -> Result<(), String> {

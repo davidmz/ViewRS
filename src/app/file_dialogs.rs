@@ -1,5 +1,6 @@
 //! 文件删除确认、原位重命名弹窗与中文 IME 文本输入支持。
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
 
@@ -18,26 +19,42 @@ use crate::i18n::Locale;
 impl ViewRsApp {
     pub(super) fn trash_current(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
-        if self.files.get(self.current_index).is_none() {
+        let Some(path) = self.files.get(self.current_index).cloned() else {
             return;
-        }
+        };
+        self.delete_target_path = Some(path);
         self.show_trash_confirm = true;
         cx.notify();
     }
 
     pub(super) fn close_trash_confirm(&mut self, cx: &mut Context<Self>) {
         self.show_trash_confirm = false;
+        self.delete_target_path = None;
         cx.notify();
     }
 
-    pub(super) fn confirm_trash_current(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn confirm_trash_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_trash_confirm = false;
         self.mark_active();
-        let Some(path) = self.files.get(self.current_index).cloned() else {
+        let Some(path) = self.delete_target_path.take() else {
             cx.notify();
             return;
         };
         let locale = self.locale();
+        if !path.exists() {
+            self.show_toast(
+                locale.pick(
+                    "文件已不存在，无法移入回收站",
+                    "檔案已不存在，無法移至資源回收筒",
+                    "The file no longer exists",
+                    "ファイルが見つかりません",
+                ),
+                true,
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -46,27 +63,63 @@ impl ViewRsApp {
 
         match trash::delete(&path) {
             Ok(()) => {
+                let scan_was_in_flight = self.scan_in_flight;
+                self.scan_generation = self.scan_generation.wrapping_add(1);
+                self.scan_in_flight = false;
+                self.load_generation = self.load_generation.wrapping_add(1);
+                self.full_res_loading_gen = None;
                 self.cache.invalidate_path(&path);
                 self.thumbs.invalidate_path(&path);
-                self.files.remove(self.current_index);
-                self.rotation_turns = 0;
+                let was_current = self.files.get(self.current_index) == Some(&path)
+                    || self.displayed_path.as_deref() == Some(path.as_path());
+                if let Some(idx) = self.files.iter().position(|p| p == &path) {
+                    self.files.remove(idx);
+                    shift_selection_after_removal(&mut self.export_selected, idx);
+                    shift_selection_after_removal(&mut self.print_selected, idx);
+                    if idx < self.current_index {
+                        self.current_index -= 1;
+                    } else if idx == self.current_index && self.current_index >= self.files.len() {
+                        self.current_index = self.files.len().saturating_sub(1);
+                    }
+                }
                 if self.files.is_empty() {
                     self.slideshow_active = false;
                     self.slideshow_paused = false;
                     self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
                     self.current_index = 0;
-                    self.current_image = None;
+                    self.rotation_turns = 0;
+                    self.load_generation = self.load_generation.wrapping_add(1);
+                    self.full_res_loading_gen = None;
+                    self.displayed_path = None;
+                    self.upgraded_from_proxy = None;
+                    self.loading_preview = None;
+                    let old = self.current_image.take();
+                    self.drop_current_texture_if_replaced(old, None, cx);
                     self.metadata = None;
+                    self.zoom_anim = None;
+                    self.anim_generation = self.anim_generation.wrapping_add(1);
+                    self.anim_frame_idx = 0;
+                    self.transition_pending = false;
+                    self.transition_start = None;
+                    self.clear_transition_prev(cx);
+                    self.flush_evicted_textures(cx);
                 } else {
                     if self.files.len() <= 1 && self.slideshow_active {
                         self.slideshow_active = false;
                         self.slideshow_paused = false;
                         self.slideshow_generation = self.slideshow_generation.wrapping_add(1);
                     }
-                    if self.current_index >= self.files.len() {
-                        self.current_index = self.files.len() - 1;
+                    if was_current {
+                        self.rotation_turns = 0;
+                        self.load_current_image(true, None, cx);
                     }
-                    self.load_current_image(true, None, cx);
+                }
+                if scan_was_in_flight && self.files.is_empty() {
+                    let parent = path
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .to_path_buf();
+                    self.rescan_directory_async(window, cx, parent);
                 }
                 let msg = match locale {
                     Locale::ZhCn => format!("已移入回收站：{name}"),
@@ -90,7 +143,7 @@ impl ViewRsApp {
     }
 
     pub(super) fn open_rename_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.files.get(self.current_index) else {
+        let Some(path) = self.files.get(self.current_index).cloned() else {
             return;
         };
         let stem = path
@@ -103,6 +156,7 @@ impl ViewRsApp {
             .and_then(|s| s.to_str())
             .map(|e| format!(".{e}"))
             .unwrap_or_default();
+        self.rename_target_path = Some(path);
         self.mark_active();
         self.show_trash_confirm = false;
         self.show_assoc_dialog = false;
@@ -123,6 +177,7 @@ impl ViewRsApp {
 
     pub(super) fn close_rename_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_rename_dialog = false;
+        self.rename_target_path = None;
         self.rename_marked_range = None;
         self.rename_error = None;
         window.focus(&self.focus_handle, cx);
@@ -130,11 +185,25 @@ impl ViewRsApp {
     }
 
     fn confirm_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(old_path) = self.files.get(self.current_index).cloned() else {
+        let Some(old_path) = self.rename_target_path.clone() else {
             self.close_rename_dialog(window, cx);
             return;
         };
         let locale = self.locale();
+        if !old_path.exists() {
+            self.close_rename_dialog(window, cx);
+            self.show_toast(
+                locale.pick(
+                    "原文件已不存在，无法重命名",
+                    "原始檔案已不存在，無法重新命名",
+                    "The source file no longer exists",
+                    "元のファイルが見つかりません",
+                ),
+                true,
+                cx,
+            );
+            return;
+        }
         let trimmed = self.rename_stem.trim();
         if trimmed.is_empty() {
             self.rename_error = Some(
@@ -174,23 +243,43 @@ impl ViewRsApp {
             self.close_rename_dialog(window, cx);
             return;
         }
-        let same_ci = old_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .is_some_and(|old_n| old_n.eq_ignore_ascii_case(&new_file_name));
-        if !same_ci && new_path.exists() {
-            self.rename_error = Some(
-                locale
-                    .pick(
-                        "当前目录已存在同名文件",
-                        "目前資料夾已存在同名檔案",
-                        "A file with this name already exists",
-                        "同じ名前のファイルが既に存在します",
-                    )
-                    .to_owned(),
-            );
-            cx.notify();
-            return;
+        if new_path.exists() {
+            let same_entry = {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    match (
+                        std::fs::symlink_metadata(&old_path),
+                        std::fs::symlink_metadata(&new_path),
+                    ) {
+                        (Ok(old_meta), Ok(new_meta)) => {
+                            old_meta.dev() == new_meta.dev() && old_meta.ino() == new_meta.ino()
+                        }
+                        _ => false,
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    old_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|old_n| old_n.eq_ignore_ascii_case(&new_file_name))
+                }
+            };
+            if !same_entry {
+                self.rename_error = Some(
+                    locale
+                        .pick(
+                            "当前目录已存在同名文件",
+                            "目前資料夾已存在同名檔案",
+                            "A file with this name already exists",
+                            "同じ名前のファイルが既に存在します",
+                        )
+                        .to_owned(),
+                );
+                cx.notify();
+                return;
+            }
         }
         if let Err(err) = std::fs::rename(&old_path, &new_path) {
             self.rename_error = Some(match locale {
@@ -203,20 +292,40 @@ impl ViewRsApp {
             return;
         }
 
-        self.files[self.current_index] = new_path.clone();
-        if let Some(cur_img) = self.current_image.as_ref().cloned() {
-            self.cache
-                .insert_rotated(new_path.clone(), self.rotation_turns % 4, cur_img);
+        let scan_was_in_flight = self.scan_in_flight;
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        self.scan_in_flight = false;
+        self.load_generation = self.load_generation.wrapping_add(1);
+        self.full_res_loading_gen = None;
+        let was_displayed = self.displayed_path.as_deref() == Some(old_path.as_path());
+        if let Some(idx) = self.files.iter().position(|p| p == &old_path) {
+            self.files[idx] = new_path.clone();
         }
-        if let Some(thumb) = self.thumbs.get(&old_path) {
-            self.thumbs.insert(new_path.clone(), thumb);
+        if was_displayed {
+            if let Some(cur_img) = self.current_image.as_ref().cloned() {
+                self.cache
+                    .insert_rotated(new_path.clone(), self.rotation_turns % 4, cur_img);
+            }
+            if let Some(thumb) = self.thumbs.get(&old_path) {
+                self.thumbs.insert(new_path.clone(), thumb);
+            }
+            self.displayed_path = Some(new_path.clone());
+            self.current_file_sig = Self::read_file_sig(&new_path);
+            if let Some(meta) = self.metadata.as_mut() {
+                meta.file_name = new_file_name.clone();
+            }
         }
         self.cache.invalidate_path(&old_path);
         self.thumbs.invalidate_path(&old_path);
-        if let Some(meta) = self.metadata.as_mut() {
-            meta.file_name = new_file_name.clone();
-        }
         self.close_rename_dialog(window, cx);
+        if scan_was_in_flight {
+            self.rescan_directory_async(window, cx, new_path.clone());
+        }
+        if self.displayed_path.as_deref() != Some(new_path.as_path())
+            && self.files.get(self.current_index) == Some(&new_path)
+        {
+            self.load_current_image(true, None, cx);
+        }
         let msg = match locale {
             Locale::ZhCn => format!("已重命名为：{new_file_name}"),
             Locale::ZhTw => format!("已重新命名為：{new_file_name}"),
@@ -418,8 +527,9 @@ impl ViewRsApp {
             ThemeMode::Light => gpui::rgba(0x00000055),
         };
         let file_name = self
-            .files
-            .get(self.current_index)
+            .delete_target_path
+            .as_ref()
+            .or_else(|| self.files.get(self.current_index))
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
             .unwrap_or_else(|| locale.pick("当前图片", "目前圖片", "this image", "この画像"))
@@ -540,8 +650,8 @@ impl ViewRsApp {
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(0xffffff))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.confirm_trash_current(cx);
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.confirm_trash_current(w, cx);
                                     }))
                                     .child(locale.pick(
                                         "移入回收站",
@@ -778,6 +888,16 @@ impl ViewRsApp {
     }
 }
 
+/// 列表移除某个下标后，同步重映射打印/导出选择集合：丢弃该下标，其后的下标全部前移一位。
+fn shift_selection_after_removal(selected: &mut BTreeSet<usize>, removed_idx: usize) {
+    *selected = selected
+        .iter()
+        .copied()
+        .filter(|&idx| idx != removed_idx)
+        .map(|idx| if idx > removed_idx { idx - 1 } else { idx })
+        .collect();
+}
+
 fn prev_char_boundary(s: &str, byte_idx: usize) -> usize {
     let clamped = byte_idx.min(s.len());
     s[..clamped]
@@ -908,6 +1028,7 @@ impl EntityInputHandler for ViewRsApp {
         if !self.show_rename_dialog {
             return;
         }
+        let clean: String = new_text.chars().filter(|c| !c.is_control()).collect();
         let replace_range = if let Some(r) = range_utf16 {
             let s = utf16_to_utf8_offset(&self.rename_stem, r.start);
             let e = utf16_to_utf8_offset(&self.rename_stem, r.end);
@@ -923,15 +1044,15 @@ impl EntityInputHandler for ViewRsApp {
         };
         let start = replace_range.start.min(self.rename_stem.len());
         let end = replace_range.end.min(self.rename_stem.len()).max(start);
-        self.rename_stem.replace_range(start..end, new_text);
-        if new_text.is_empty() {
+        self.rename_stem.replace_range(start..end, &clean);
+        if clean.is_empty() {
             self.rename_marked_range = None;
             self.rename_cursor = start;
         } else {
-            self.rename_marked_range = Some(start..(start + new_text.len()));
+            self.rename_marked_range = Some(start..(start + clean.len()));
             self.rename_cursor = match new_selected_range_utf16 {
-                Some(sel) => start + utf16_to_utf8_offset(new_text, sel.end),
-                None => start + new_text.len(),
+                Some(sel) => start + utf16_to_utf8_offset(&clean, sel.end),
+                None => start + clean.len(),
             };
         }
         self.rename_select_all = false;

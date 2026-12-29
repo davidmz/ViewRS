@@ -359,8 +359,9 @@ fn main() {
             ..Default::default()
         };
 
-        let queued_startup = bridge.borrow_mut().pending.pop_back();
-        let startup_path = initial_path.clone().or(queued_startup);
+        let startup_path = initial_path
+            .clone()
+            .or_else(|| bridge.borrow_mut().pending.pop_front());
 
         let open_task = cx.open_window(options, move |window, cx| {
             cx.new(|cx| ViewRsApp::new(startup_path, window, cx))
@@ -369,14 +370,16 @@ fn main() {
         let bridge_for_ready = Rc::clone(&bridge);
         cx.spawn(async move |cx: &mut AsyncApp| match open_task.await {
             Ok(handle) => {
-                let late_path = {
+                let late_paths = {
                     let mut state = bridge_for_ready.borrow_mut();
                     state.target = Some((cx.clone(), handle));
-                    state.pending.pop_back()
+                    state.pending.drain(..).collect::<Vec<_>>()
                 };
-                if let Some(path) = late_path {
+                if !late_paths.is_empty() {
                     let _ = handle.update(cx, |app, window, cx| {
-                        app.open_path(&path, window, cx);
+                        for path in &late_paths {
+                            app.open_path(path, window, cx);
+                        }
                         window.activate_window();
                     });
                     cx.update(|cx| cx.activate(true));

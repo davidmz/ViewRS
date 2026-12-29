@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    Context, ExternalPaths, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, Context, ExternalPaths, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img,
     px, rgb, svg,
 };
@@ -18,8 +18,8 @@ use crate::actions::{
     LastImage, NextImage, OpenAssociations, OpenEditor, OpenExport, OpenExternalEditor, OpenFile,
     OpenFolder, PrevImage, PrintImage, QuitApp, ReloadImage, RenameFile, RotateCcw, RotateCw,
     RunOcr, SelectAllText, ToggleAlwaysOnTop, ToggleAnimation, ToggleCheckerboard, ToggleFilmstrip,
-    ToggleFitOrActual, ToggleFramelessFit, ToggleFullscreen, ToggleInfo, ToggleSlideshow,
-    ToggleTheme, ToggleToolbar, TrashImage, ZoomIn, ZoomOut,
+    ToggleFramelessFit, ToggleFullscreen, ToggleInfo, ToggleSlideshow, ToggleTheme, ToggleToolbar,
+    TrashImage, ZoomIn, ZoomOut,
 };
 use crate::cache::THUMBNAIL_MAX_EDGE;
 use crate::decoder::Rotation;
@@ -134,6 +134,85 @@ impl ViewRsApp {
                             .child(locale.pick("设置", "設定", "Settings", "設定")),
                     ),
             )
+    }
+}
+
+impl ViewRsApp {
+    /// 构建舞台左右两侧的上一张/下一张悬浮按钮（正常舞台与错误舞台共用）。
+    fn render_stage_nav_buttons(
+        &self,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if !self.nav_fade.is_visible() {
+            return Vec::new();
+        }
+        let locale = self.locale();
+        let theme = self.theme;
+        let nav_alpha = self.nav_fade.value();
+        let prev = div()
+            .id("stage-prev-btn")
+            .tooltip(build_tooltip(
+                locale.pick("上一张（←）", "上一張（←）", "Previous (←)", "前の画像 (←)"),
+                theme,
+            ))
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                this.set_nav_hovered(*hovered, cx);
+            }))
+            .absolute()
+            .left_4()
+            .w(px(38.0))
+            .h(px(38.0))
+            .rounded_full()
+            .bg(rgb(palette.surface_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .opacity(0.72 * nav_alpha)
+            .hover(move |s| s.opacity(nav_alpha).bg(rgb(palette.hover_bg)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| this.step_image(-1, cx)))
+            .child(
+                svg()
+                    .path("icons/chevron-left.svg")
+                    .size(px(18.0))
+                    .text_color(rgb(palette.text_primary)),
+            );
+        let next = div()
+            .id("stage-next-btn")
+            .tooltip(build_tooltip(
+                locale.pick("下一张（→）", "下一張（→）", "Next (→)", "次の画像 (→)"),
+                theme,
+            ))
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                this.set_nav_hovered(*hovered, cx);
+            }))
+            .absolute()
+            .right_4()
+            .w(px(38.0))
+            .h(px(38.0))
+            .rounded_full()
+            .bg(rgb(palette.surface_bg))
+            .border_1()
+            .border_color(rgb(palette.border_color))
+            .opacity(0.72 * nav_alpha)
+            .hover(move |s| s.opacity(nav_alpha).bg(rgb(palette.hover_bg)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| this.step_image(1, cx)))
+            .child(
+                svg()
+                    .path("icons/chevron-right.svg")
+                    .size(px(18.0))
+                    .text_color(rgb(palette.text_primary)),
+            );
+        vec![prev.into_any_element(), next.into_any_element()]
     }
 }
 
@@ -349,11 +428,6 @@ impl Render for ViewRsApp {
                     this.set_actual_size(w, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleFitOrActual, w, cx| {
-                if !this.has_modal_dialog() {
-                    this.toggle_fit_actual(w, cx);
-                }
-            }))
             .on_action(cx.listener(|this, _: &ToggleFramelessFit, w, cx| {
                 if !this.has_modal_dialog() {
                     this.toggle_frameless_fit(w, cx);
@@ -412,9 +486,9 @@ impl Render for ViewRsApp {
                 cx.quit();
             }))
             .on_action(cx.listener(|this, _: &Escape, w, cx| this.handle_escape(w, cx)))
-            .on_action(cx.listener(|this, _: &ConfirmDialog, _, cx| {
+            .on_action(cx.listener(|this, _: &ConfirmDialog, w, cx| {
                 if this.show_trash_confirm {
-                    this.confirm_trash_current(cx);
+                    this.confirm_trash_current(w, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CopyImage, _, cx| {
@@ -492,6 +566,7 @@ impl Render for ViewRsApp {
                 }
                 this.mark_active();
                 this.show_filmstrip = !this.show_filmstrip;
+                this.thumb_poll_generation = this.thumb_poll_generation.wrapping_add(1);
                 this.persist_settings();
                 if this.show_filmstrip && this.files.len() >= 2 {
                     this.thumb_loader.schedule(&this.files, this.current_index);
@@ -1019,86 +1094,8 @@ impl Render for ViewRsApp {
                 stage
             };
 
-            if self.nav_fade.is_visible() {
-                let theme = self.theme;
-                let nav_alpha = self.nav_fade.value();
-                stage = stage
-                    .child(
-                        div()
-                            .id("stage-prev-btn")
-                            .tooltip(build_tooltip(
-                                locale.pick(
-                                    "上一张（←）",
-                                    "上一張（←）",
-                                    "Previous (←)",
-                                    "前の画像 (←)",
-                                ),
-                                theme,
-                            ))
-                            .on_hover(cx.listener(|this, hovered, _, cx| {
-                                this.set_nav_hovered(*hovered, cx);
-                            }))
-                            .absolute()
-                            .left_4()
-                            .w(px(38.0))
-                            .h(px(38.0))
-                            .rounded_full()
-                            .bg(rgb(palette.surface_bg))
-                            .border_1()
-                            .border_color(rgb(palette.border_color))
-                            .opacity(0.72 * nav_alpha)
-                            .hover(move |s| s.opacity(nav_alpha).bg(rgb(palette.hover_bg)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| this.step_image(-1, cx)))
-                            .child(
-                                svg()
-                                    .path("icons/chevron-left.svg")
-                                    .size(px(18.0))
-                                    .text_color(rgb(palette.text_primary)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("stage-next-btn")
-                            .tooltip(build_tooltip(
-                                locale.pick(
-                                    "下一张（→）",
-                                    "下一張（→）",
-                                    "Next (→)",
-                                    "次の画像 (→)",
-                                ),
-                                theme,
-                            ))
-                            .on_hover(cx.listener(|this, hovered, _, cx| {
-                                this.set_nav_hovered(*hovered, cx);
-                            }))
-                            .absolute()
-                            .right_4()
-                            .w(px(38.0))
-                            .h(px(38.0))
-                            .rounded_full()
-                            .bg(rgb(palette.surface_bg))
-                            .border_1()
-                            .border_color(rgb(palette.border_color))
-                            .opacity(0.72 * nav_alpha)
-                            .hover(move |s| s.opacity(nav_alpha).bg(rgb(palette.hover_bg)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| this.step_image(1, cx)))
-                            .child(
-                                svg()
-                                    .path("icons/chevron-right.svg")
-                                    .size(px(18.0))
-                                    .text_color(rgb(palette.text_primary)),
-                            ),
-                    );
+            for button in self.render_stage_nav_buttons(palette, cx) {
+                stage = stage.child(button);
             }
 
             canvas = canvas.child(stage);
@@ -1150,86 +1147,8 @@ impl Render for ViewRsApp {
                         .text_color(rgb(palette.text_muted))
                         .child(err_msg),
                 );
-            if self.nav_fade.is_visible() {
-                let theme = self.theme;
-                let nav_alpha = self.nav_fade.value();
-                err_stage = err_stage
-                    .child(
-                        div()
-                            .id("stage-prev-btn")
-                            .tooltip(build_tooltip(
-                                locale.pick(
-                                    "上一张（←）",
-                                    "上一張（←）",
-                                    "Previous (←)",
-                                    "前の画像 (←)",
-                                ),
-                                theme,
-                            ))
-                            .on_hover(cx.listener(|this, hovered, _, cx| {
-                                this.set_nav_hovered(*hovered, cx);
-                            }))
-                            .absolute()
-                            .left_4()
-                            .w(px(38.0))
-                            .h(px(38.0))
-                            .rounded_full()
-                            .bg(rgb(palette.surface_bg))
-                            .border_1()
-                            .border_color(rgb(palette.border_color))
-                            .opacity(0.72 * nav_alpha)
-                            .hover(move |s| s.opacity(nav_alpha).bg(rgb(palette.hover_bg)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| this.step_image(-1, cx)))
-                            .child(
-                                svg()
-                                    .path("icons/chevron-left.svg")
-                                    .size(px(18.0))
-                                    .text_color(rgb(palette.text_primary)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("stage-next-btn")
-                            .tooltip(build_tooltip(
-                                locale.pick(
-                                    "下一张（→）",
-                                    "下一張（→）",
-                                    "Next (→)",
-                                    "次の画像 (→)",
-                                ),
-                                theme,
-                            ))
-                            .on_hover(cx.listener(|this, hovered, _, cx| {
-                                this.set_nav_hovered(*hovered, cx);
-                            }))
-                            .absolute()
-                            .right_4()
-                            .w(px(38.0))
-                            .h(px(38.0))
-                            .rounded_full()
-                            .bg(rgb(palette.surface_bg))
-                            .border_1()
-                            .border_color(rgb(palette.border_color))
-                            .opacity(0.72 * nav_alpha)
-                            .hover(move |s| s.opacity(nav_alpha).bg(rgb(palette.hover_bg)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| this.step_image(1, cx)))
-                            .child(
-                                svg()
-                                    .path("icons/chevron-right.svg")
-                                    .size(px(18.0))
-                                    .text_color(rgb(palette.text_primary)),
-                            ),
-                    );
+            for button in self.render_stage_nav_buttons(palette, cx) {
+                err_stage = err_stage.child(button);
             }
             canvas = canvas.child(err_stage);
         } else {

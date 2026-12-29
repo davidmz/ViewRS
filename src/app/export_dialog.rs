@@ -10,11 +10,11 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, img, px, rgb, svg,
 };
 
-use super::ViewRsApp;
 use super::theme::{ThemeMode, ThemePalette};
 use super::widgets::option_chip;
-use crate::decoder::DecodedImage;
-use crate::editor::{self, ExportFormat, ExportSettings, ResizePreset};
+use super::{PICKER_PAGE_SIZE, ViewRsApp};
+use crate::decoder::{self, DecodedImage, Rotation};
+use crate::editor::{self, EditAdjustments, ExportFormat, ExportSettings, ResizePreset};
 use crate::i18n::Locale;
 
 impl ViewRsApp {
@@ -49,10 +49,20 @@ impl ViewRsApp {
             };
         }
         self.export_selected.clear();
-        self.export_selected.insert(self.current_index);
+        let initial_idx = if from_editor
+            && let Some(path) = self.editor_source_path.as_ref()
+            && let Some(idx) = self.files.iter().position(|p| p == path)
+        {
+            idx
+        } else {
+            self.current_index
+        };
+        self.export_selected.insert(initial_idx);
+        self.export_picker_page = initial_idx / PICKER_PAGE_SIZE;
         self.export_preview_cursor = 0;
         self.export_show_picker = false;
         self.export_submitting = false;
+        self.export_preview_gen = self.export_preview_gen.wrapping_add(1);
         self.export_preview_image = Some(Arc::clone(image));
         self.show_export_dialog = true;
         cx.notify();
@@ -62,11 +72,21 @@ impl ViewRsApp {
         if self.export_submitting {
             return;
         }
+        let from_editor = self.export_from_editor;
+        self.export_preview_gen = self.export_preview_gen.wrapping_add(1);
         self.show_export_dialog = false;
         self.export_from_editor = false;
         self.export_show_picker = false;
         let old_preview = self.export_preview_image.take();
         self.drop_preview_texture_if_unique(old_preview, cx);
+        if from_editor {
+            self.editor_base_rgba = None;
+            self.editor_preview_base = None;
+            self.editor_source_path = None;
+            if let Some(old) = self.editor_preview.take() {
+                cx.drop_image(old, None);
+            }
+        }
         self.flush_evicted_textures(cx);
         cx.notify();
     }
@@ -100,6 +120,8 @@ impl ViewRsApp {
     }
 
     fn refresh_export_preview_image(&mut self, cx: &mut Context<Self>) {
+        self.export_preview_gen = self.export_preview_gen.wrapping_add(1);
+        let generation = self.export_preview_gen;
         let selected = self.selected_export_indices();
         if selected.is_empty() {
             return;
@@ -118,6 +140,8 @@ impl ViewRsApp {
             self.export_preview_image = Some(cached);
             return;
         }
+        // 切到尚未缓存的图片时先清空旧预览，避免异步加载期间复制到上一张图片。
+        self.export_preview_image = None;
         let cache = self.cache.clone();
         let task = cx
             .background_executor()
@@ -127,6 +151,9 @@ impl ViewRsApp {
                 return;
             };
             let _ = this.update(cx, |app, cx| {
+                if !app.show_export_dialog || app.export_preview_gen != generation {
+                    return;
+                }
                 let sel = app.selected_export_indices();
                 if sel.get(app.export_preview_cursor).copied() == Some(idx) {
                     app.export_preview_image = Some(decoded);
@@ -160,68 +187,127 @@ impl ViewRsApp {
     }
 
     fn copy_export_preview_to_clipboard(&mut self, cx: &mut Context<Self>) {
-        let base_rgba = if self.export_from_editor {
+        enum Source {
+            Editor(Arc<image::RgbaImage>, EditAdjustments),
+            Decoded(Arc<DecodedImage>),
+            File { path: PathBuf, turns: u8 },
+        }
+
+        let source = if self.export_from_editor {
             self.editor_base_rgba
-                .as_ref()
-                .map(|b| editor::apply_edits(b, &self.editor_edits, true))
-        } else if self
+                .clone()
+                .map(|base| Source::Editor(base, self.editor_edits))
+        } else if let Some(image) = self
             .export_preview_image
             .as_ref()
-            .is_some_and(|i| !i.is_proxy)
+            .filter(|image| !image.is_proxy)
+            .cloned()
         {
-            self.export_preview_image
-                .as_ref()
-                .map(|img| img.to_rgba_image())
+            Some(Source::Decoded(image))
         } else {
-            self.load_current_full_image()
-                .map(|img| img.to_rgba_image())
+            let selected = self.selected_export_indices();
+            let preview_idx = selected
+                .get(
+                    self.export_preview_cursor
+                        .min(selected.len().saturating_sub(1)),
+                )
+                .copied()
+                .unwrap_or(self.current_index);
+            self.files.get(preview_idx).cloned().map(|path| {
+                let turns = if preview_idx == self.current_index {
+                    self.rotation_turns % 4
+                } else {
+                    0
+                };
+                Source::File { path, turns }
+            })
         };
-        let Some(rgba) = base_rgba else {
+        let Some(source) = source else {
             return;
         };
-        let (tw, th) = self
-            .export_settings
-            .resize
-            .target_dimensions(rgba.width(), rgba.height());
-        let final_rgba = if (tw, th) != (rgba.width(), rgba.height()) {
-            image::imageops::resize(&rgba, tw, th, image::imageops::FilterType::Lanczos3)
-        } else {
-            rgba
-        };
-        let img_data = ImageData {
-            width: final_rgba.width() as usize,
-            height: final_rgba.height() as usize,
-            bytes: Cow::Borrowed(final_rgba.as_raw()),
-        };
+        let resize = self.export_settings.resize;
+        let from_editor = self.export_from_editor;
         let locale = self.locale();
-        match Clipboard::new().and_then(|mut cb| cb.set_image(img_data)) {
-            Ok(()) => {
-                self.show_export_dialog = false;
-                self.export_from_editor = false;
-                self.export_show_picker = false;
-                self.export_preview_image = None;
-                self.show_toast(
-                    locale.pick(
-                        "已复制图片",
-                        "已複製圖片",
-                        "Image copied",
-                        "画像をコピーしました",
-                    ),
-                    false,
-                    cx,
-                );
-                cx.notify();
-            }
-            Err(err) => {
-                let msg = match locale {
-                    Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
-                    Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
-                    Locale::EnUs => format!("Clipboard unavailable: {err}"),
-                    Locale::JaJp => format!("クリップボードを利用できません：{err}"),
+        let preview_gen = self.export_preview_gen;
+        let task = cx.background_executor().spawn(async move {
+            let rgba = match source {
+                Source::Editor(base, edits) => editor::apply_edits(&base, &edits, true),
+                Source::Decoded(image) => image.to_rgba_image(),
+                Source::File { path, turns } => {
+                    let mut full = decoder::decode_file_full(&path).ok()?;
+                    for _ in 0..turns {
+                        full = full.rotated(Rotation::Cw90);
+                    }
+                    full.to_rgba_image()
+                }
+            };
+            let (tw, th) = resize.target_dimensions(rgba.width(), rgba.height());
+            let final_rgba = if (tw, th) != (rgba.width(), rgba.height()) {
+                image::imageops::resize(&rgba, tw, th, image::imageops::FilterType::Lanczos3)
+            } else {
+                rgba
+            };
+            let img_data = ImageData {
+                width: final_rgba.width() as usize,
+                height: final_rgba.height() as usize,
+                bytes: Cow::Borrowed(final_rgba.as_raw()),
+            };
+            Some(
+                Clipboard::new()
+                    .and_then(|mut cb| cb.set_image(img_data))
+                    .map_err(|err| err.to_string()),
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                let Some(result) = result else {
+                    return;
                 };
-                self.show_toast(msg, true, cx);
-            }
-        }
+                if !app.show_export_dialog || app.export_preview_gen != preview_gen {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        app.export_preview_gen = app.export_preview_gen.wrapping_add(1);
+                        app.show_export_dialog = false;
+                        app.export_from_editor = false;
+                        app.export_show_picker = false;
+                        let old_preview = app.export_preview_image.take();
+                        app.drop_preview_texture_if_unique(old_preview, cx);
+                        if from_editor {
+                            app.editor_base_rgba = None;
+                            app.editor_preview_base = None;
+                            app.editor_source_path = None;
+                            if let Some(old) = app.editor_preview.take() {
+                                cx.drop_image(old, None);
+                            }
+                        }
+                        app.show_toast(
+                            locale.pick(
+                                "已复制图片",
+                                "已複製圖片",
+                                "Image copied",
+                                "画像をコピーしました",
+                            ),
+                            false,
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        let msg = match locale {
+                            Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
+                            Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
+                            Locale::EnUs => format!("Clipboard unavailable: {err}"),
+                            Locale::JaJp => format!("クリップボードを利用できません：{err}"),
+                        };
+                        app.show_toast(msg, true, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn submit_export_job(&mut self, force_source_dir: bool, cx: &mut Context<Self>) {
@@ -233,29 +319,34 @@ impl ViewRsApp {
             settings.output_dir = None;
         }
         let from_editor = self.export_from_editor;
-        let targets: Vec<(PathBuf, Option<image::RgbaImage>)> = if from_editor {
-            let Some(path) = self.files.get(self.current_index).cloned() else {
+        let mut rotated_current: Option<(PathBuf, Option<Arc<DecodedImage>>, u8)> = None;
+        let mut editor_job: Option<(PathBuf, Arc<image::RgbaImage>, EditAdjustments)> = None;
+        let mut targets: Vec<(PathBuf, Option<image::RgbaImage>)> = if from_editor {
+            let Some(path) = self.editor_source_path.clone() else {
                 return;
             };
             let Some(base) = self.editor_base_rgba.as_ref() else {
                 return;
             };
-            let edited = editor::apply_edits(base, &self.editor_edits, true);
-            vec![(path, Some(edited))]
+            editor_job = Some((path.clone(), Arc::clone(base), self.editor_edits));
+            vec![(path, None)]
         } else {
             let selected = self.selected_export_indices();
+            let turns = self.rotation_turns % 4;
             selected
                 .into_iter()
                 .filter_map(|idx| {
                     let path = self.files.get(idx)?.clone();
-                    let pre = if idx == self.current_index && !self.rotation_turns.is_multiple_of(4)
-                    {
-                        self.load_current_full_image()
-                            .map(|img| img.to_rgba_image())
-                    } else {
-                        None
-                    };
-                    Some((path, pre))
+                    if idx == self.current_index && turns != 0 {
+                        let displayed_full =
+                            if self.displayed_path.as_deref() == Some(path.as_path()) {
+                                self.current_image.clone().filter(|image| !image.is_proxy)
+                            } else {
+                                None
+                            };
+                        rotated_current = Some((path.clone(), displayed_full, turns));
+                    }
+                    Some((path, None))
                 })
                 .collect()
         };
@@ -266,9 +357,35 @@ impl ViewRsApp {
         self.export_submitting = true;
         cx.notify();
 
-        let task = cx
-            .background_executor()
-            .spawn(async move { editor::batch_export(&targets, &settings, from_editor) });
+        let task = cx.background_executor().spawn(async move {
+            if let Some((path, base, edits)) = editor_job {
+                let edited = editor::apply_edits(&base, &edits, true);
+                if let Some(entry) = targets.iter_mut().find(|(p, _)| p == &path) {
+                    entry.1 = Some(edited);
+                }
+            }
+            if let Some((path, displayed_full, turns)) = rotated_current {
+                let rgba = match displayed_full {
+                    Some(image) => image.to_rgba_image(),
+                    None => {
+                        let mut full = match decoder::decode_file_full(&path) {
+                            Ok(img) => img,
+                            Err(err) => {
+                                return Err(format!("读取 {} 失败：{err}", path.display()));
+                            }
+                        };
+                        for _ in 0..turns {
+                            full = full.rotated(Rotation::Cw90);
+                        }
+                        full.to_rgba_image()
+                    }
+                };
+                if let Some(entry) = targets.iter_mut().find(|(p, _)| p == &path) {
+                    entry.1 = Some(rgba);
+                }
+            }
+            editor::batch_export(&targets, &settings, from_editor)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
@@ -315,10 +432,21 @@ impl ViewRsApp {
                                 Locale::JaJp => format!("{count} 枚の画像を一括変換しました"),
                             }
                         };
+                        let was_from_editor = app.export_from_editor;
+                        app.export_preview_gen = app.export_preview_gen.wrapping_add(1);
                         app.show_export_dialog = false;
                         app.export_from_editor = false;
                         app.export_show_picker = false;
-                        app.export_preview_image = None;
+                        let old_preview = app.export_preview_image.take();
+                        app.drop_preview_texture_if_unique(old_preview, cx);
+                        if was_from_editor {
+                            app.editor_base_rgba = None;
+                            app.editor_preview_base = None;
+                            app.editor_source_path = None;
+                            if let Some(old) = app.editor_preview.take() {
+                                cx.drop_image(old, None);
+                            }
+                        }
                         app.show_toast(msg, false, cx);
                     }
                     Err(err) => {
@@ -494,6 +622,10 @@ impl ViewRsApp {
                     )),
             );
             if self.export_show_picker {
+                let page_count = self.files.len().div_ceil(PICKER_PAGE_SIZE).max(1);
+                let page = self.export_picker_page.min(page_count - 1);
+                let window_start = page * PICKER_PAGE_SIZE;
+                let window_end = (window_start + PICKER_PAGE_SIZE).min(self.files.len());
                 let mut list = div()
                     .id("export-file-picker")
                     .max_h(px(108.0))
@@ -506,7 +638,76 @@ impl ViewRsApp {
                     .bg(rgb(palette.canvas_bg))
                     .border_1()
                     .border_color(rgb(palette.border_color));
-                for (idx, path) in self.files.iter().enumerate() {
+                if page_count > 1 {
+                    let prev_page = page.saturating_sub(1);
+                    let next_page = (page + 1).min(page_count - 1);
+                    let mut prev_btn = div()
+                        .id("exp-picker-prev")
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(palette.border_color))
+                        .text_color(rgb(if page > 0 {
+                            palette.text_primary
+                        } else {
+                            palette.text_muted
+                        }))
+                        .child("‹");
+                    if page > 0 {
+                        prev_btn = prev_btn
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.export_picker_page = prev_page;
+                                cx.notify();
+                            }));
+                    }
+                    let mut next_btn = div()
+                        .id("exp-picker-next")
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(palette.border_color))
+                        .text_color(rgb(if page + 1 < page_count {
+                            palette.text_primary
+                        } else {
+                            palette.text_muted
+                        }))
+                        .child("›");
+                    if page + 1 < page_count {
+                        next_btn = next_btn
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.export_picker_page = next_page;
+                                cx.notify();
+                            }));
+                    }
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .text_color(rgb(palette.text_muted))
+                            .child(prev_btn)
+                            .child(format!(
+                                "{}–{} / {}",
+                                window_start + 1,
+                                window_end,
+                                self.files.len()
+                            ))
+                            .child(next_btn),
+                    );
+                }
+                for idx in window_start..window_end {
+                    let Some(path) = self.files.get(idx) else {
+                        continue;
+                    };
                     let name = path
                         .file_name()
                         .and_then(|s| s.to_str())
