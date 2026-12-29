@@ -13,8 +13,33 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::i18n::Locale;
 use crate::scanner;
 use crate::settings;
+
+/// 将内置默认程序占位名称按当前界面语言本地化（第三方应用原样保留）。
+#[must_use]
+pub fn localize_handler_name(raw: &str, locale: Locale) -> &str {
+    match raw {
+        "照片" => locale.pick("照片", "相片", "Photos", "フォト"),
+        "画图" => locale.pick("画图", "小畫家", "Paint", "ペイント"),
+        "未设置" => locale.pick("未设置", "未設定", "Not set", "未設定"),
+        "未检测" => locale.pick("未检测", "未偵測", "Not checked", "未確認"),
+        "Windows 应用" => locale.pick(
+            "Windows 应用",
+            "Windows 應用程式",
+            "Windows app",
+            "Windows アプリ",
+        ),
+        "请在访达设置" => locale.pick(
+            "请在访达设置",
+            "請在 Finder 中設定",
+            "Set in Finder",
+            "Finder で設定",
+        ),
+        other => other,
+    }
+}
 
 /// 默认应用探测结果的磁盘缓存有效期（24 小时）。
 pub const ASSOC_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -1019,6 +1044,45 @@ pub fn set_thumbnail_provider_enabled(enable: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localizes_builtin_handler_names_and_preserves_custom_apps() {
+        let cases = [
+            ("照片", ["照片", "相片", "Photos", "フォト"]),
+            ("画图", ["画图", "小畫家", "Paint", "ペイント"]),
+            ("未设置", ["未设置", "未設定", "Not set", "未設定"]),
+            ("未检测", ["未检测", "未偵測", "Not checked", "未確認"]),
+            (
+                "Windows 应用",
+                [
+                    "Windows 应用",
+                    "Windows 應用程式",
+                    "Windows app",
+                    "Windows アプリ",
+                ],
+            ),
+            (
+                "请在访达设置",
+                [
+                    "请在访达设置",
+                    "請在 Finder 中設定",
+                    "Set in Finder",
+                    "Finder で設定",
+                ],
+            ),
+        ];
+        let locales = [Locale::ZhCn, Locale::ZhTw, Locale::EnUs, Locale::JaJp];
+        for (raw, expected) in cases {
+            for (idx, locale) in locales.into_iter().enumerate() {
+                assert_eq!(localize_handler_name(raw, locale), expected[idx]);
+            }
+        }
+        for custom in ["ViewRS", "IrfanView"] {
+            for locale in locales {
+                assert_eq!(localize_handler_name(custom, locale), custom);
+            }
+        }
+    }
 
     #[test]
     fn filter_supported_strips_unknown_and_normalizes_extensions() {

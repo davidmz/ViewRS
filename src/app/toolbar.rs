@@ -19,7 +19,7 @@ use super::widgets::{
 };
 use crate::decoder::Rotation;
 use crate::i18n::Locale;
-use crate::metadata::open_map_url;
+use crate::metadata::{localize_metadata_value, open_map_url};
 use crate::settings::ToolbarPosition;
 use crate::viewer::{FitMode, ZOOM_STEP};
 
@@ -614,15 +614,24 @@ impl ViewRsApp {
                 } else if rot_deg != 0 {
                     format!(
                         "{}  ·  {} × {}  ·  {}  ·  {rot_deg}°",
-                        m.format_label, m.width, m.height, m.file_size
+                        m.format_label,
+                        m.width,
+                        m.height,
+                        localize_metadata_value(&m.file_size, locale)
                     )
                 } else {
                     format!(
                         "{}  ·  {} × {}  ·  {}",
-                        m.format_label, m.width, m.height, m.file_size
+                        m.format_label,
+                        m.width,
+                        m.height,
+                        localize_metadata_value(&m.file_size, locale)
                     )
                 };
-                (m.file_name.clone(), summary)
+                (
+                    localize_metadata_value(&m.file_name, locale).to_owned(),
+                    summary,
+                )
             })
         };
 
@@ -1192,7 +1201,10 @@ impl ViewRsApp {
             {
                 let mut summary = format!(
                     "{}  ·  {} × {}  ·  {}",
-                    meta.format_label, meta.width, meta.height, meta.file_size
+                    meta.format_label,
+                    meta.width,
+                    meta.height,
+                    localize_metadata_value(&meta.file_size, locale)
                 );
                 let rot_deg = (self.rotation_turns % 4) as u16 * 90;
                 if rot_deg != 0 {
@@ -1807,7 +1819,7 @@ impl ViewRsApp {
             )
             .child(info_row(
                 locale.pick("文件名", "檔案名稱", "File", "ファイル名"),
-                &meta.file_name,
+                localize_metadata_value(&meta.file_name, locale),
                 palette,
             ))
             .child(info_row(
@@ -1817,7 +1829,7 @@ impl ViewRsApp {
             ))
             .child(info_row(
                 locale.pick("体积", "大小", "Size", "容量"),
-                &meta.file_size,
+                localize_metadata_value(&meta.file_size, locale),
                 palette,
             ))
             .child(info_row(
@@ -1883,7 +1895,7 @@ impl ViewRsApp {
         if let Some(ref orientation) = meta.orientation {
             panel = panel.child(info_row(
                 locale.pick("方向", "方向", "Orientation", "向き"),
-                orientation,
+                localize_metadata_value(orientation, locale),
                 palette,
             ));
         }
@@ -1980,7 +1992,7 @@ impl ViewRsApp {
                                 .rounded_md()
                                 .bg(rgb(palette.hover_bg))
                                 .text_color(rgb(palette.accent))
-                                .child(ai.source.clone()),
+                                .child(localize_metadata_value(&ai.source, locale).to_owned()),
                         ),
                 );
             if let Some(ref prompt) = ai.prompt {
@@ -2086,23 +2098,22 @@ impl ViewRsApp {
                 );
             }
             if let Some(ref params) = ai.params {
-                panel = panel.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_color(rgb(palette.text_muted)).child(locale.pick(
-                            "参数",
-                            "參數",
-                            "Parameters",
-                            "パラメータ",
-                        )))
-                        .child(
-                            div()
-                                .text_color(rgb(palette.text_primary))
-                                .child(truncate_chars(params, 260)),
-                        ),
-                );
+                panel =
+                    panel.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_color(rgb(palette.text_muted)).child(locale.pick(
+                                "参数",
+                                "參數",
+                                "Parameters",
+                                "パラメータ",
+                            )))
+                            .child(div().text_color(rgb(palette.text_primary)).child(
+                                truncate_chars(localize_metadata_value(params, locale), 260),
+                            )),
+                    );
             }
         }
 

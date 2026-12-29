@@ -84,14 +84,16 @@ impl ViewRsApp {
                 let ext_switch = item.ext.to_owned();
                 let needs_apply_first = checked && !item.registered && !item.is_default;
                 let needs_os_switch = checked && !item.is_default;
+                let handler_name =
+                    associations::localize_handler_name(&item.current_handler, locale);
                 let handler_label = if needs_os_switch {
                     format!(
                         "{} · {}",
-                        item.current_handler,
+                        handler_name,
                         locale.pick("去切换 ›", "去切換 ›", "Switch ›", "変更 ›")
                     )
                 } else {
-                    item.current_handler.clone()
+                    handler_name.to_owned()
                 };
                 let handler_color = if item.is_default || needs_os_switch {
                     palette.accent
