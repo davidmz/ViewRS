@@ -29,7 +29,10 @@ use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use arboard::{Clipboard, ImageData};
-use gpui::{App, Context, FocusHandle, Focusable, Pixels, Point, RenderImage, Window};
+use gpui::{
+    App, Context, FocusHandle, Focusable, KeyDownEvent, Keystroke, Modifiers, Pixels,
+    PlatformInput, Point, RenderImage, Window,
+};
 
 use motion::{FadeState, ToastAnimState, ZoomAnimState};
 pub use theme::ThemeMode;
@@ -224,6 +227,11 @@ impl Focusable for ViewRsApp {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
+}
+
+enum SlideshowTimerStep {
+    Wait(Duration),
+    HideNow,
 }
 
 impl ViewRsApp {
@@ -1334,7 +1342,7 @@ impl ViewRsApp {
             self.viewport.reset_fit(img_w, img_h, stage.0, stage.1);
         }
 
-        self.wake_slideshow_hud(cx);
+        self.wake_slideshow_hud(window, cx);
         let secs = self.settings.slideshow_interval_secs;
         let start_msg = match locale {
             Locale::ZhCn => format!("幻灯片已开始 · 每 {secs} 秒切换"),
@@ -1494,7 +1502,26 @@ impl ViewRsApp {
         .detach();
     }
 
-    pub(super) fn wake_slideshow_hud(&mut self, cx: &mut Context<Self>) {
+    /// 幻灯片空闲时隐藏系统鼠标光标（GPUI 0.3 未暴露公开 API，派发空按键触发内置自动隐藏，零 unsafe）。
+    fn hide_cursor_for_slideshow(window: &mut Window, cx: &mut App) {
+        if !cx.is_cursor_visible() || !window.is_window_active() || !window.is_window_hovered() {
+            return;
+        }
+        window.dispatch_event(
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: Modifiers::none(),
+                    key: String::new(),
+                    key_char: Some(String::new()),
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+    }
+
+    pub(super) fn wake_slideshow_hud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.slideshow_active {
             return;
         }
@@ -1508,10 +1535,10 @@ impl ViewRsApp {
             return;
         }
         self.slideshow_hud_timer_active = true;
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             const HUD_IDLE_TIMEOUT: Duration = Duration::from_millis(2400);
             loop {
-                let remaining = this
+                let step = this
                     .update(cx, |app, cx| {
                         if !app.slideshow_active {
                             app.slideshow_hud_visible = false;
@@ -1520,7 +1547,7 @@ impl ViewRsApp {
                         }
                         if app.slideshow_hud_hovered || app.has_modal_dialog() {
                             app.last_activity = Instant::now();
-                            return Some(Duration::from_millis(350));
+                            return Some(SlideshowTimerStep::Wait(Duration::from_millis(350)));
                         }
                         let elapsed = app.last_activity.elapsed();
                         if elapsed >= HUD_IDLE_TIMEOUT {
@@ -1528,27 +1555,40 @@ impl ViewRsApp {
                             app.slideshow_hud_timer_active = false;
                             app.chrome_wake_anchor = app.last_mouse_pos;
                             cx.notify();
-                            None
+                            Some(SlideshowTimerStep::HideNow)
                         } else {
-                            Some(HUD_IDLE_TIMEOUT - elapsed)
+                            Some(SlideshowTimerStep::Wait(HUD_IDLE_TIMEOUT - elapsed))
                         }
                     })
                     .ok()
                     .flatten();
-                let Some(wait) = remaining else {
-                    break;
-                };
-                cx.background_executor().timer(wait).await;
+                match step {
+                    None => break,
+                    Some(SlideshowTimerStep::Wait(wait)) => {
+                        cx.background_executor().timer(wait).await;
+                    }
+                    Some(SlideshowTimerStep::HideNow) => {
+                        let _ = cx.update(|window, cx| {
+                            Self::hide_cursor_for_slideshow(window, cx);
+                        });
+                        break;
+                    }
+                }
             }
         })
         .detach();
     }
 
-    pub(super) fn set_slideshow_hud_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_slideshow_hud_hovered(
+        &mut self,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.slideshow_hud_hovered = hovered;
         if hovered {
             self.last_activity = Instant::now();
-            self.wake_slideshow_hud(cx);
+            self.wake_slideshow_hud(window, cx);
         }
     }
 

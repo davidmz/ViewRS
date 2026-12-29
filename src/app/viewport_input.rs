@@ -1004,7 +1004,7 @@ impl ViewRsApp {
     pub(super) fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let was_hidden = !self.chrome_visible;
@@ -1067,7 +1067,7 @@ impl ViewRsApp {
             }
             self.last_activity = Instant::now();
             if !self.has_modal_dialog() {
-                self.wake_slideshow_hud(cx);
+                self.wake_slideshow_hud(window, cx);
             }
             self.last_mouse_pos = Some(event.position);
             return;

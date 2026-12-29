@@ -987,8 +987,8 @@ impl ViewRsApp {
             .flex()
             .items_center()
             .gap_1()
-            .on_hover(cx.listener(|this, hovered, _, cx| {
-                this.set_slideshow_hud_hovered(*hovered, cx);
+            .on_hover(cx.listener(|this, hovered, w, cx| {
+                this.set_slideshow_hud_hovered(*hovered, w, cx);
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
