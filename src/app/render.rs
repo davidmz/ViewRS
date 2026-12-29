@@ -1277,7 +1277,7 @@ impl Render for ViewRsApp {
             ));
         }
 
-        if self.info_fade.is_visible() && self.metadata.is_some() {
+        if self.info_fade.is_visible() && self.metadata.is_some() && !self.has_modal_dialog() {
             canvas = canvas.child(self.render_info_overlay(palette, self.info_fade.value(), cx));
         }
 
