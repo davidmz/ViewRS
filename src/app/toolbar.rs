@@ -633,10 +633,13 @@ impl ViewRsApp {
         &self,
         palette: ThemePalette,
         is_fullscreen: bool,
+        is_maximized: bool,
         alpha: f32,
         overlay_slide: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
+        let _ = is_maximized;
         let locale = self.locale();
         let show_top_tools = self.settings.toolbar_position == ToolbarPosition::Top;
         let rot_deg = (self.rotation_turns % 4) as u16 * 90;
@@ -779,14 +782,16 @@ impl ViewRsApp {
                     ))
                     .child(window_control_button(
                         "win-max",
-                        "icons/square.svg",
-                        locale.pick(
-                            "最大化 / 还原",
-                            "最大化 / 還原",
-                            "Maximize / Restore",
-                            "最大化 / 元に戻す",
-                            "Развернуть / восстановить",
-                        ),
+                        if is_maximized {
+                            "icons/restore.svg"
+                        } else {
+                            "icons/square.svg"
+                        },
+                        if is_maximized {
+                            locale.pick("还原", "還原", "Restore", "元に戻す", "Восстановить")
+                        } else {
+                            locale.pick("最大化", "最大化", "Maximize", "最大化", "Развернуть")
+                        },
                         theme,
                         WindowControlArea::Max,
                         palette,

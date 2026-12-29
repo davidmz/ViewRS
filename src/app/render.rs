@@ -1174,6 +1174,7 @@ impl Render for ViewRsApp {
             canvas = canvas.child(self.render_top_bar(
                 palette,
                 is_fullscreen,
+                window.is_maximized(),
                 chrome_alpha,
                 chrome_overlay,
                 cx,
