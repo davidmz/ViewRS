@@ -1116,6 +1116,7 @@ impl ViewRsApp {
     ) {
         self.is_dragging = false;
         self.last_mouse_pos = None;
+        self.settings_dialog_drag = None;
     }
 }
 

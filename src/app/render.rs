@@ -1245,7 +1245,7 @@ impl Render for ViewRsApp {
         }
 
         if self.show_assoc_dialog {
-            canvas = canvas.child(self.render_assoc_dialog(palette, cx));
+            canvas = canvas.child(self.render_assoc_dialog(palette, window, cx));
         }
 
         if self.show_trash_confirm {

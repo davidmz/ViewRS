@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use arboard::{Clipboard, ImageData};
 use gpui::{
     App, Context, FocusHandle, Focusable, KeyDownEvent, Keystroke, Modifiers, Pixels,
-    PlatformInput, Point, RenderImage, Window,
+    PlatformInput, Point, RenderImage, ScrollHandle, Window,
 };
 
 use motion::{FadeState, ToastAnimState, ZoomAnimState};
@@ -209,6 +209,12 @@ pub struct ViewRsApp {
     rename_error: Option<String>,
     settings: AppSettings,
     settings_tab: SettingsTab,
+    settings_scroll_handle: ScrollHandle,
+    settings_assoc_scroll_handle: ScrollHandle,
+    settings_update_notes_scroll_handle: ScrollHandle,
+    settings_dialog_size: (f32, f32),
+    settings_dialog_pos: Option<(f32, f32)>,
+    settings_dialog_drag: Option<settings_dialog::SettingsDialogDrag>,
     load_generation: u64,
     scan_generation: u64,
     scan_in_flight: bool,
@@ -406,6 +412,12 @@ impl ViewRsApp {
             rename_error: None,
             settings,
             settings_tab: SettingsTab::Appearance,
+            settings_scroll_handle: ScrollHandle::new(),
+            settings_assoc_scroll_handle: ScrollHandle::new(),
+            settings_update_notes_scroll_handle: ScrollHandle::new(),
+            settings_dialog_size: (760.0, 540.0),
+            settings_dialog_pos: None,
+            settings_dialog_drag: None,
             load_generation: 0,
             scan_generation: 0,
             scan_in_flight: false,

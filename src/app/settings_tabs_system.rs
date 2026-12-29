@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use super::ViewRsApp;
+use super::settings_dialog::SettingsScrollbarTarget;
 use super::theme::ThemePalette;
 use super::widgets::{assoc_icon_style, settings_cell_divider, settings_switch_pill};
 use crate::associations;
@@ -54,6 +55,7 @@ impl ViewRsApp {
             .id("assoc-grid-scroll")
             .max_h(px(268.0))
             .overflow_y_scroll()
+            .track_scroll(&self.settings_assoc_scroll_handle)
             .flex()
             .flex_col();
 
@@ -245,6 +247,16 @@ impl ViewRsApp {
             }
         }
 
+        let assoc_rows_wrap = div().relative().flex().flex_col().child(assoc_rows).child(
+            self.render_vertical_scrollbar(
+                "assoc-grid-scrollbar",
+                SettingsScrollbarTarget::AssocList,
+                &self.settings_assoc_scroll_handle,
+                palette,
+                cx,
+            ),
+        );
+
         let mut assoc_card = div()
             .rounded_xl()
             .bg(rgb(palette.surface_bg))
@@ -253,7 +265,7 @@ impl ViewRsApp {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(assoc_rows);
+            .child(assoc_rows_wrap);
 
         if let Some(ref notice) = self.assoc_notice {
             assoc_card = assoc_card
@@ -1007,6 +1019,7 @@ impl ViewRsApp {
                     .id("settings-update-notes")
                     .max_h(px(150.0))
                     .overflow_y_scroll()
+                    .track_scroll(&self.settings_update_notes_scroll_handle)
                     .p_2p5()
                     .rounded_lg()
                     .bg(rgb(palette.canvas_bg))
@@ -1035,7 +1048,16 @@ impl ViewRsApp {
                         );
                     }
                 }
-                update_card = update_card.child(notes_box);
+                let notes_wrap = div().relative().flex().flex_col().child(notes_box).child(
+                    self.render_vertical_scrollbar(
+                        "settings-update-notes-scrollbar",
+                        SettingsScrollbarTarget::UpdateNotes,
+                        &self.settings_update_notes_scroll_handle,
+                        palette,
+                        cx,
+                    ),
+                );
+                update_card = update_card.child(notes_wrap);
             }
 
             if self.update_downloading {
