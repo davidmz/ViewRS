@@ -52,6 +52,7 @@ impl PaperSize {
     }
 
     /// 返回对应的 .NET `PaperKind` 名称（与用户可见标签一致）。
+    #[cfg(target_os = "windows")]
     #[must_use]
     pub const fn dotnet_paper_name(self) -> &'static str {
         self.label()
@@ -892,6 +893,7 @@ fn dispatch_prepared_pages(
         };
     }
 
+    #[cfg(target_os = "macos")]
     let mut group_start = 0usize;
     for group in &groups {
         let landscape = group.first().is_some_and(|(_, landscape)| *landscape);
@@ -907,7 +909,10 @@ fn dispatch_prepared_pages(
                 return open_in_preview(&pages[group_start..]);
             }
         }
-        group_start += group.len();
+        #[cfg(target_os = "macos")]
+        {
+            group_start += group.len();
+        }
     }
     Ok(PrintOutcome::Submitted(submitted_message(
         pages.len(),
