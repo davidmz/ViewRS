@@ -171,15 +171,17 @@ fn dispatch_open_path(async_app: AsyncApp, handle: WindowHandle<ViewRsApp>, path
 fn main() {
     env_logger::init();
     let initial_path: Option<PathBuf> = env::args_os().nth(1).map(PathBuf::from);
-    let startup_settings_early = settings::load_settings();
     #[cfg(not(target_os = "macos"))]
-    let single_instance_server = if startup_settings_early.single_instance {
-        if single_instance::try_forward_to_existing(initial_path.as_deref()) {
-            return;
+    let single_instance_server = {
+        let startup_settings_early = settings::load_settings();
+        if startup_settings_early.single_instance {
+            if single_instance::try_forward_to_existing(initial_path.as_deref()) {
+                return;
+            }
+            single_instance::start_server()
+        } else {
+            None
         }
-        single_instance::start_server()
-    } else {
-        None
     };
 
     let bridge = Rc::new(RefCell::new(OpenUrlBridge {

@@ -17,7 +17,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Write};
 #[cfg(not(target_os = "macos"))]
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), test))]
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "macos"))]
 use std::sync::mpsc::{self, Receiver, Sender};

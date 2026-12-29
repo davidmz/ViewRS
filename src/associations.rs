@@ -680,6 +680,7 @@ fn inspect_macos() -> Vec<ExtensionStatus> {
 
 /// Windows 资源管理器缩略图格式分组定义。
 #[cfg(any(target_os = "windows", test))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 pub struct ThumbFormatGroup {
     pub id: &'static str,
