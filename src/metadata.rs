@@ -48,10 +48,19 @@ impl GpsInfo {
     }
 }
 
-/// 从 PNG `tEXt` / `iTXt` 块解析出的 AI 绘图生成元数据。
+/// AI 溯源元数据展示字段类型（便于 UI 按 4 语言本地化标签）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiFieldKind {
+    Model,
+    Type,
+    Service,
+    Time,
+}
+
+/// 从 PNG `tEXt` / `iTXt` / C2PA 块解析出的 AI 绘图生成元数据。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiMetadata {
-    /// 识别出的来源标签（如 `Stable Diffusion`、`NovelAI`、`ComfyUI`）。
+    /// 识别出的来源标签（如 `Stable Diffusion`、`NovelAI`、`ComfyUI`、`C2PA`）。
     pub source: String,
     /// 正向提示词。
     pub prompt: Option<String>,
@@ -59,6 +68,8 @@ pub struct AiMetadata {
     pub negative_prompt: Option<String>,
     /// 生成参数摘要（Steps / Sampler / CFG / Seed / Model 等）。
     pub params: Option<String>,
+    /// 结构化对齐展示字段（目前用于 C2PA 溯源信息：模型 / 类型 / 服务 / 时间）。
+    pub details: Vec<(AiFieldKind, String)>,
 }
 
 /// 供右上角轻量信息浮层展示的结构化元数据。
@@ -159,6 +170,12 @@ impl ImageMetadata {
             }
             if self.ai.is_none() {
                 self.ai = parse_xmp_ai_metadata(&bytes);
+            }
+            if self.ai.is_none() {
+                self.ai = parse_c2pa_ai_metadata(&bytes);
+            }
+            if self.ai.is_none() {
+                self.ai = parse_aigc_bytes_metadata(&bytes);
             }
         }
     }
@@ -501,9 +518,252 @@ fn unescape_xml(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// 轻量零依赖 C2PA / JUMBF 溯源元数据解析（通吃 PNG `caBX`、JPEG `APP11`、WebP、AVIF/HEIC）。
+///
+/// 仅提取标准声明字段（生成器、模型名/版本、IPTC 数字来源类型与创建时间），不执行联网验签。
+fn parse_c2pa_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
+    if !contains_bytes(bytes, b"jumdc2pa")
+        && !contains_bytes(bytes, b"c2pa.claim")
+        && !contains_bytes(bytes, b"c2pa.actions")
+    {
+        return None;
+    }
+
+    let agent_slice = find_bytes(bytes, b"softwareAgent").map(|i| &bytes[i..]);
+    let agent_name = agent_slice
+        .and_then(|s| cbor_text_after_key(s, b"name", 128))
+        .filter(|s| !s.is_empty());
+    let agent_version = agent_slice
+        .and_then(|s| cbor_text_after_key(s, b"version", 64))
+        .filter(|s| !s.is_empty());
+    let claim_gen = find_bytes(bytes, b"claim_generator_info")
+        .and_then(|i| cbor_text_after_key(&bytes[i..], b"name", 160))
+        .filter(|s| !s.is_empty());
+    let digital_source = find_bytes(bytes, b"digitalSourceType")
+        .and_then(|i| cbor_text_after_key(&bytes[i..], b"digitalSourceType", 256));
+    let description = find_bytes(bytes, b"c2pa.created")
+        .and_then(|i| cbor_text_after_key(&bytes[i..], b"description", 192))
+        .filter(|s| !s.is_empty());
+    let when = find_bytes(bytes, b"c2pa.created")
+        .and_then(|i| cbor_text_after_key(&bytes[i..], b"when", 128))
+        .filter(|s| s.len() >= 10);
+
+    let agent_label = match (agent_name, agent_version) {
+        (Some(n), Some(v)) => Some(format!("{n} {v}")),
+        (Some(n), None) => Some(n),
+        (None, _) => None,
+    };
+
+    let mut details = Vec::new();
+    if let Some(ref model) = agent_label {
+        details.push((AiFieldKind::Model, model.clone()));
+    } else if let Some(ref desc) = description {
+        details.push((AiFieldKind::Model, desc.clone()));
+    }
+    if let Some(ds) = digital_source.as_deref() {
+        let lower = ds.to_ascii_lowercase();
+        let label = if lower.contains("compositewithtrainedalgorithmicmedia") {
+            Some("AI 合成媒体")
+        } else if lower.contains("trainedalgorithmicmedia") {
+            Some("AI 生成媒体")
+        } else if lower.contains("algorithmicallyenhanced") {
+            Some("AI 增强媒体")
+        } else if lower.contains("algorithmicmedia") {
+            Some("算法生成媒体")
+        } else {
+            None
+        };
+        if let Some(l) = label {
+            details.push((AiFieldKind::Type, l.to_owned()));
+        }
+    }
+    if let Some(gen_name) = claim_gen.as_deref()
+        && agent_label.as_deref() != Some(gen_name)
+    {
+        details.push((AiFieldKind::Service, gen_name.to_owned()));
+    }
+    if let Some(ts) = when {
+        details.push((AiFieldKind::Time, format_c2pa_timestamp(&ts)));
+    }
+
+    Some(AiMetadata {
+        source: "C2PA".to_owned(),
+        prompt: None,
+        negative_prompt: None,
+        params: None,
+        details,
+    })
+}
+
+/// 将 ISO 8601 时间戳（如 `2026-05-07T00:00:00Z`）整理为简洁日期或日期时间。
+fn format_c2pa_timestamp(raw: &str) -> String {
+    if let Some((date, time_part)) = raw.split_once('T') {
+        let time_clean = time_part
+            .trim_end_matches('Z')
+            .split('+')
+            .next()
+            .unwrap_or(time_part);
+        if time_clean.starts_with("00:00:00") {
+            return date.to_owned();
+        }
+        if time_clean.len() >= 5 {
+            return format!("{date} {}", &time_clean[..5]);
+        }
+        return date.to_owned();
+    }
+    raw.to_owned()
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    find_bytes(haystack, needle).is_some()
+}
+
+/// 在限定窗口内查找 CBOR 键名并解码其紧随其后的 UTF-8 文本值（支持短串、`0x78` u8 长度与 `0x79` u16 长度）。
+fn cbor_text_after_key(bytes: &[u8], key: &[u8], max_window: usize) -> Option<String> {
+    let window = &bytes[..bytes.len().min(max_window)];
+    let idx = find_bytes(window, key)?;
+    let mut pos = idx + key.len();
+    // 可选跳过 CBOR Tag 0（RFC 3339 时间戳 `0xc0`）
+    if window.get(pos) == Some(&0xc0) {
+        pos += 1;
+    }
+    let header = *window.get(pos)?;
+    if (header >> 5) != 3 {
+        return None;
+    }
+    let additional = header & 0x1f;
+    let (str_len, data_start) = match additional {
+        0..=23 => (usize::from(additional), pos + 1),
+        24 => {
+            let len = usize::from(*window.get(pos + 1)?);
+            (len, pos + 2)
+        }
+        25 => {
+            let hi = usize::from(*window.get(pos + 1)?);
+            let lo = usize::from(*window.get(pos + 2)?);
+            ((hi << 8) | lo, pos + 3)
+        }
+        _ => return None,
+    };
+    let end = data_start.checked_add(str_len)?;
+    let raw = window.get(data_start..end)?;
+    let text = std::str::from_utf8(raw).ok()?.trim();
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+/// 解析国标 GB 45438-2025 `AIGC` JSON 隐式标识（覆盖豆包 / 即梦 / Seedream / 通义千问 / 混元 / 可灵等）。
+fn parse_aigc_json_str(raw: &str) -> Option<AiMetadata> {
+    let trimmed = raw.trim();
+    if !trimmed.contains("\"ContentProducer\"") && !trimmed.contains("\"contentproducer\"") {
+        return None;
+    }
+    let label = extract_json_string(trimmed, "Label")
+        .or_else(|| extract_json_string(trimmed, "label"))
+        .or_else(|| {
+            // 兼容未加引号的 `"Label": 1` 数值写法
+            let lower = trimmed.to_ascii_lowercase();
+            let idx = lower.find("\"label\"")?;
+            let rest = lower[idx + 7..]
+                .trim_start()
+                .strip_prefix(':')?
+                .trim_start();
+            let digit = rest.chars().next()?;
+            digit.is_ascii_digit().then(|| digit.to_string())
+        });
+    let producer = extract_json_string(trimmed, "ContentProducer")
+        .or_else(|| extract_json_string(trimmed, "contentproducer"))
+        .or_else(|| extract_json_string(trimmed, "content_producer"));
+    let propagator = extract_json_string(trimmed, "ContentPropagator")
+        .or_else(|| extract_json_string(trimmed, "contentpropagator"))
+        .or_else(|| extract_json_string(trimmed, "content_propagator"));
+
+    let mut details = Vec::new();
+    let type_label = match label.as_deref() {
+        Some("1") => Some("AI 生成媒体"),
+        Some("2") => Some("AI 合成媒体"),
+        Some("3") => Some("AI 增强媒体"),
+        _ => Some("AI 生成媒体"),
+    };
+    if let Some(t) = type_label {
+        details.push((AiFieldKind::Type, t.to_owned()));
+    }
+    if let Some(p) = producer.as_deref().filter(|s| !s.is_empty()) {
+        details.push((AiFieldKind::Service, p.to_owned()));
+    } else if let Some(prop) = propagator.as_deref().filter(|s| !s.is_empty()) {
+        details.push((AiFieldKind::Service, prop.to_owned()));
+    }
+
+    Some(AiMetadata {
+        source: "AIGC".to_owned(),
+        prompt: None,
+        negative_prompt: None,
+        params: None,
+        details,
+    })
+}
+
+/// 从原始字节流（JPEG APP / XMP `<TC260:AIGC>` / WebP / PNG 头部）中扫描国标 `AIGC` JSON 对象。
+fn parse_aigc_bytes_metadata(bytes: &[u8]) -> Option<AiMetadata> {
+    // 1) 优先匹配 XMP `<TC260:AIGC>...</TC260:AIGC>`（或任意命名空间 `:AIGC>`），兼容 `&quot;` 转义
+    if let Some(tag_end) = find_bytes(bytes, b":AIGC>").or_else(|| find_bytes(bytes, b":aigc>")) {
+        let start = tag_end + 6;
+        let tail = &bytes[start..bytes.len().min(start + 4096)];
+        if let Some(close) = find_bytes(tail, b"</")
+            && let Ok(inner) = std::str::from_utf8(&tail[..close])
+        {
+            let unescaped = unescape_xml(inner);
+            if let Some(ai) = parse_aigc_json_str(&unescaped) {
+                return Some(ai);
+            }
+        }
+    }
+
+    // 2) 回退：直接扫描未转义的 JSON（或带 `&quot;` 的 JSON）
+    if let Some(idx) = find_bytes(bytes, b"\"ContentProducer\"")
+        .or_else(|| find_bytes(bytes, b"\"content_producer\""))
+    {
+        let start = bytes[..idx].iter().rposition(|&b| b == b'{')?;
+        let tail = &bytes[start..bytes.len().min(start + 2048)];
+        let end = tail.iter().position(|&b| b == b'}')?;
+        let json = std::str::from_utf8(&tail[..=end]).ok()?;
+        return parse_aigc_json_str(json);
+    }
+
+    if let Some(idx) = find_bytes(bytes, b"&quot;ContentProducer&quot;") {
+        let start = bytes[..idx].iter().rposition(|&b| b == b'{')?;
+        let tail = &bytes[start..bytes.len().min(start + 4096)];
+        let end = tail.iter().position(|&b| b == b'}')?;
+        let raw = std::str::from_utf8(&tail[..=end]).ok()?;
+        let unescaped = unescape_xml(raw);
+        return parse_aigc_json_str(&unescaped);
+    }
+
+    None
+}
+
 fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
     if texts.is_empty() {
         return None;
+    }
+
+    // 0. 国标 GB 45438-2025 `AIGC` JSON（PNG `tEXt`/`iTXt` 键名 `AIGC` 或 EXIF/XMP JSON）
+    if let Some((_, raw)) = texts.iter().find(|(k, v)| {
+        k.eq_ignore_ascii_case("AIGC")
+            || v.contains("\"ContentProducer\"")
+            || v.contains("\"content_producer\"")
+    }) && let Some(ai) = parse_aigc_json_str(raw)
+    {
+        return Some(ai);
     }
 
     // 1. Automatic1111 / Forge / reForge / SD.Next
@@ -542,6 +802,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             prompt: prompt.or_else(|| Some(raw.to_owned())),
             negative_prompt,
             params: (!param_parts.is_empty()).then(|| param_parts.join(" · ")),
+            details: Vec::new(),
         });
     }
 
@@ -567,6 +828,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             prompt,
             negative_prompt,
             params: (!param_parts.is_empty()).then(|| param_parts.join(" · ")),
+            details: Vec::new(),
         });
     }
 
@@ -614,6 +876,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             prompt,
             negative_prompt,
             params: (!param_parts.is_empty()).then(|| param_parts.join(" · ")),
+            details: Vec::new(),
         });
     }
 
@@ -644,6 +907,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             prompt,
             negative_prompt,
             params: (!param_parts.is_empty()).then(|| param_parts.join(" · ")),
+            details: Vec::new(),
         });
     }
 
@@ -657,6 +921,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             prompt: None,
             negative_prompt: None,
             params: Some("包含 Workflow 节点图".to_owned()),
+            details: Vec::new(),
         });
     }
 
@@ -667,6 +932,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             prompt: Some(raw.to_owned()),
             negative_prompt: None,
             params: None,
+            details: Vec::new(),
         });
     }
 
@@ -695,6 +961,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
                 prompt: Some(raw.to_owned()),
                 negative_prompt: None,
                 params: None,
+                details: Vec::new(),
             });
         }
         if k.eq_ignore_ascii_case("description")
@@ -718,6 +985,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
                 prompt: Some(raw.to_owned()),
                 negative_prompt: None,
                 params: None,
+                details: Vec::new(),
             });
         }
     }
@@ -757,6 +1025,7 @@ fn parse_a1111_parameters(raw: &str) -> AiMetadata {
         prompt,
         negative_prompt,
         params,
+        details: Vec::new(),
     }
 }
 
@@ -1025,5 +1294,89 @@ mod tests {
         )])
         .expect("parse midjourney description");
         assert_eq!(mj.source, "Midjourney");
+    }
+
+    #[test]
+    fn parses_c2pa_jumbf_provenance_across_formats() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"jumdc2pa\0");
+        payload.extend_from_slice(b"c2pa.actions.v2");
+        payload.extend_from_slice(b"factionlc2pa.createddwhen\xc0t2026-05-07T00:00:00Z");
+        payload.extend_from_slice(b"msoftwareAgent\xa2dnameigpt-imagegversiongpre-2.0");
+        payload.extend_from_slice(
+            b"qdigitalSourceTypexFhttp://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia",
+        );
+        payload.extend_from_slice(b"tclaim_generator_info\xa1dnamex\x18OpenAI Media Service API");
+
+        let ai = parse_c2pa_ai_metadata(&payload).expect("parse C2PA provenance");
+        assert_eq!(ai.source, "C2PA");
+        assert!(ai.prompt.is_none());
+        assert!(ai.params.is_none());
+        assert_eq!(
+            ai.details,
+            vec![
+                (AiFieldKind::Model, "gpt-image pre-2.0".to_owned()),
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Service, "OpenAI Media Service API".to_owned()),
+                (AiFieldKind::Time, "2026-05-07".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_google_gemini_c2pa_description() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"jumdc2pa\0");
+        payload.extend_from_slice(
+            b"tclaim_generator_info\xa1dnamex\"Google C2PA Core Generator Library",
+        );
+        payload.extend_from_slice(
+            b"factionlc2pa.createdkdescriptionx Created by Google Generative AI.",
+        );
+        payload.extend_from_slice(
+            b"qdigitalSourceTypexFhttp://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia",
+        );
+
+        let ai = parse_c2pa_ai_metadata(&payload).expect("parse Gemini C2PA");
+        assert_eq!(ai.source, "C2PA");
+        assert_eq!(
+            ai.details,
+            vec![
+                (
+                    AiFieldKind::Model,
+                    "Created by Google Generative AI.".to_owned()
+                ),
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (
+                    AiFieldKind::Service,
+                    "Google C2PA Core Generator Library".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_gb45438_aigc_json_metadata() {
+        let raw = r#"{"Label":"1","ContentProducer":"ByteDance Doubao","ProduceID":"abc123","ContentPropagator":"ByteDance","PropagateID":"xyz789"}"#;
+        let ai = parse_aigc_bytes_metadata(raw.as_bytes()).expect("parse AIGC JSON");
+        assert_eq!(ai.source, "AIGC");
+        assert_eq!(
+            ai.details,
+            vec![
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Service, "ByteDance Doubao".to_owned()),
+            ]
+        );
+
+        let xmp = br#"<rdf:Description xmlns:TC260="http://www.tc260.org.cn/ns/AIGC/1.0/"><TC260:AIGC>{&quot;Label&quot;:&quot;1&quot;,&quot;ContentProducer&quot;:&quot;doubao&quot;,&quot;ProduceID&quot;:&quot;6d3c14c3&quot;}</TC260:AIGC></rdf:Description>"#;
+        let ai2 = parse_aigc_bytes_metadata(xmp).expect("parse XML-escaped TC260:AIGC");
+        assert_eq!(ai2.source, "AIGC");
+        assert_eq!(
+            ai2.details,
+            vec![
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Service, "doubao".to_owned()),
+            ]
+        );
     }
 }
