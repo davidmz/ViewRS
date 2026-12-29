@@ -102,9 +102,9 @@ impl PrintOrientation {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Auto => locale.pick("自动", "自動", "Auto", "自動"),
-            Self::Portrait => locale.pick("纵向", "直向", "Portrait", "縦"),
-            Self::Landscape => locale.pick("横向", "橫向", "Landscape", "横"),
+            Self::Auto => locale.pick("自动", "自動", "Auto", "自動", "Авто"),
+            Self::Portrait => locale.pick("纵向", "直向", "Portrait", "縦", "Книжная"),
+            Self::Landscape => locale.pick("横向", "橫向", "Landscape", "横", "Альбомная"),
         }
     }
 }
@@ -124,8 +124,16 @@ impl PrintFit {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Contain => locale.pick("完整适应", "完整適應", "Fit Page", "全体収める"),
-            Self::Cover => locale.pick("铺满页面", "填滿頁面", "Fill Page", "ページに満たす"),
+            Self::Contain => {
+                locale.pick("完整适应", "完整適應", "Fit Page", "全体収める", "Вписать")
+            }
+            Self::Cover => locale.pick(
+                "铺满页面",
+                "填滿頁面",
+                "Fill Page",
+                "ページに満たす",
+                "Заполнить",
+            ),
         }
     }
 }
@@ -150,9 +158,9 @@ impl PrintMargin {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Normal => locale.pick("正常", "標準", "Normal", "標準"),
-            Self::Narrow => locale.pick("窄", "窄", "Narrow", "狭い"),
-            Self::None => locale.pick("无", "無", "None", "なし"),
+            Self::Normal => locale.pick("正常", "標準", "Normal", "標準", "Обычные"),
+            Self::Narrow => locale.pick("窄", "窄", "Narrow", "狭い", "Узкие"),
+            Self::None => locale.pick("无", "無", "None", "なし", "Без полей"),
         }
     }
 

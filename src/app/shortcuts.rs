@@ -1,4 +1,4 @@
-//! ViewRS 快捷键与鼠标手势集中定义表（单一事实来源，4 语言内置，防文案与行为漂移）。
+//! ViewRS 快捷键与鼠标手势集中定义表（单一事实来源，5 语言内置，防文案与行为漂移）。
 
 use crate::i18n::Locale;
 
@@ -11,8 +11,14 @@ pub(super) enum KeyToken {
     Combo(&'static str),
     /// 固定按键文本（如 `"←"`、`"F5"`、`"Space"`）。
     Literal(&'static str),
-    /// 本地化手势/按键文本（zh-CN, zh-TW, en-US, ja-JP）。
-    Localized(&'static str, &'static str, &'static str, &'static str),
+    /// 本地化手势/按键文本（zh-CN, zh-TW, en-US, ja-JP, ru-RU）。
+    Localized(
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    ),
     /// 同操作备选按键之间的 `/` 分隔符。
     Slash,
 }
@@ -53,7 +59,9 @@ impl KeyToken {
             Self::Delete => Some(del.to_owned()),
             Self::Combo(tpl) => Some(replace_mods(tpl)),
             Self::Literal(s) => Some((*s).to_owned()),
-            Self::Localized(cn, tw, en, ja) => Some(replace_mods(locale.pick(cn, tw, en, ja))),
+            Self::Localized(cn, tw, en, ja, ru) => {
+                Some(replace_mods(locale.pick(cn, tw, en, ja, ru)))
+            }
             Self::Slash => None,
         }
     }
@@ -66,13 +74,20 @@ pub(super) struct ShortcutEntry {
     pub(super) label_tw: &'static str,
     pub(super) label_en: &'static str,
     pub(super) label_ja: &'static str,
+    pub(super) label_ru: &'static str,
     pub(super) tokens: &'static [KeyToken],
 }
 
 impl ShortcutEntry {
     #[must_use]
     pub(super) const fn label(self, locale: Locale) -> &'static str {
-        locale.pick(self.label_cn, self.label_tw, self.label_en, self.label_ja)
+        locale.pick(
+            self.label_cn,
+            self.label_tw,
+            self.label_en,
+            self.label_ja,
+            self.label_ru,
+        )
     }
 }
 
@@ -83,13 +98,20 @@ pub(super) struct ShortcutGroup {
     pub(super) title_tw: &'static str,
     pub(super) title_en: &'static str,
     pub(super) title_ja: &'static str,
+    pub(super) title_ru: &'static str,
     pub(super) entries: &'static [ShortcutEntry],
 }
 
 impl ShortcutGroup {
     #[must_use]
     pub(super) const fn title(self, locale: Locale) -> &'static str {
-        locale.pick(self.title_cn, self.title_tw, self.title_en, self.title_ja)
+        locale.pick(
+            self.title_cn,
+            self.title_tw,
+            self.title_en,
+            self.title_ja,
+            self.title_ru,
+        )
     }
 }
 
@@ -111,12 +133,14 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
         title_tw: "瀏覽導覽",
         title_en: "Navigation",
         title_ja: "ナビゲーション",
+        title_ru: "Навигация",
         entries: &[
             ShortcutEntry {
                 label_cn: "上一张",
                 label_tw: "上一張",
                 label_en: "Previous Image",
                 label_ja: "前の画像",
+                label_ru: "Предыдущее",
                 tokens: &[Literal("←"), Slash, Literal("A"), Slash, Literal("PgUp")],
             },
             ShortcutEntry {
@@ -124,6 +148,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "下一張",
                 label_en: "Next Image",
                 label_ja: "次の画像",
+                label_ru: "Следующее",
                 tokens: &[Literal("→"), Slash, Literal("D"), Slash, Literal("PgDn")],
             },
             ShortcutEntry {
@@ -131,6 +156,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "第一張 / 最後一張",
                 label_en: "First / Last Image",
                 label_ja: "最初 / 最後の画像",
+                label_ru: "Первое / последнее",
                 tokens: &[Literal("Home"), Slash, Literal("End")],
             },
             ShortcutEntry {
@@ -138,6 +164,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "開始 / 退出投影片",
                 label_en: "Start / Exit Slideshow",
                 label_ja: "スライドショー開始 / 終了",
+                label_ru: "Запуск / выход из слайд-шоу",
                 tokens: &[Literal("F5")],
             },
             ShortcutEntry {
@@ -145,6 +172,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "暫停 / 繼續投影片或動圖",
                 label_en: "Pause / Resume Slideshow or Animation",
                 label_ja: "スライドショー / 動画像の一時停止",
+                label_ru: "Пауза / продолжение слайд-шоу или анимации",
                 tokens: &[Literal("Space")],
             },
         ],
@@ -154,12 +182,14 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
         title_tw: "縮放與旋轉",
         title_en: "Zoom & Rotate",
         title_ja: "ズームと回転",
+        title_ru: "Масштаб и поворот",
         entries: &[
             ShortcutEntry {
                 label_cn: "适应窗口",
                 label_tw: "適應視窗",
                 label_en: "Fit to Window",
                 label_ja: "ウィンドウに合わせる",
+                label_ru: "Вписать в окно",
                 tokens: &[Literal("1"), Slash, Combo("{SEC}+1")],
             },
             ShortcutEntry {
@@ -167,6 +197,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "1:1 實際尺寸",
                 label_en: "Actual Size (1:1)",
                 label_ja: "実寸表示 (1:1)",
+                label_ru: "Реальный размер (1:1)",
                 tokens: &[Literal("2"), Slash, Combo("{SEC}+2")],
             },
             ShortcutEntry {
@@ -174,6 +205,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "無邊框貼圖",
                 label_en: "Frameless Fit",
                 label_ja: "フレームレス表示",
+                label_ru: "Без рамки",
                 tokens: &[Literal("3"), Slash, Combo("{SEC}+3")],
             },
             ShortcutEntry {
@@ -181,6 +213,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "放大 / 縮小",
                 label_en: "Zoom In / Out",
                 label_ja: "拡大 / 縮小",
+                label_ru: "Увеличить / уменьшить",
                 tokens: &[Literal("+"), Slash, Literal("-")],
             },
             ShortcutEntry {
@@ -188,6 +221,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "順時針 / 逆時針旋轉",
                 label_en: "Rotate CW / CCW",
                 label_ja: "右回転 / 左回転",
+                label_ru: "Поворот по / против часовой",
                 tokens: &[Literal("R"), Slash, Combo("{SHIFT}+R")],
             },
             ShortcutEntry {
@@ -195,6 +229,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "全螢幕",
                 label_en: "Fullscreen",
                 label_ja: "フルスクリーン",
+                label_ru: "Полный экран",
                 tokens: &[Literal("F"), Slash, Literal("F11")],
             },
         ],
@@ -204,12 +239,14 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
         title_tw: "檔案與資訊",
         title_en: "File & Info",
         title_ja: "ファイルと情報",
+        title_ru: "Файл и информация",
         entries: &[
             ShortcutEntry {
                 label_cn: "打开图片",
                 label_tw: "開啟圖片",
                 label_en: "Open Image",
                 label_ja: "画像を開く",
+                label_ru: "Открыть изображение",
                 tokens: &[Combo("{SEC}+O")],
             },
             ShortcutEntry {
@@ -217,6 +254,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "開啟資料夾",
                 label_en: "Open Folder",
                 label_ja: "フォルダを開く",
+                label_ru: "Открыть папку",
                 tokens: &[Combo("{SEC}+{SHIFT}+O")],
             },
             ShortcutEntry {
@@ -224,6 +262,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "複製圖片",
                 label_en: "Copy Image",
                 label_ja: "画像をコピー",
+                label_ru: "Копировать изображение",
                 tokens: &[Combo("{SEC}+C")],
             },
             ShortcutEntry {
@@ -231,6 +270,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "辨識文字 (OCR)",
                 label_en: "Recognize Text (OCR)",
                 label_ja: "文字認識 (OCR)",
+                label_ru: "Распознать текст (OCR)",
                 tokens: &[Literal("O")],
             },
             ShortcutEntry {
@@ -238,6 +278,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "編輯",
                 label_en: "Edit",
                 label_ja: "編集",
+                label_ru: "Редактировать",
                 tokens: &[Combo("{SEC}+E")],
             },
             ShortcutEntry {
@@ -245,6 +286,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "開啟方式",
                 label_en: "Open With",
                 label_ja: "別のアプリで開く",
+                label_ru: "Открыть с помощью",
                 tokens: &[Combo("{ALT}+E")],
             },
             ShortcutEntry {
@@ -252,6 +294,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "轉換格式",
                 label_en: "Convert Format",
                 label_ja: "形式変換",
+                label_ru: "Конвертировать формат",
                 tokens: &[Combo("{SEC}+S")],
             },
             ShortcutEntry {
@@ -259,6 +302,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "列印",
                 label_en: "Print",
                 label_ja: "印刷",
+                label_ru: "Печать",
                 tokens: &[Combo("{SEC}+P")],
             },
             ShortcutEntry {
@@ -266,6 +310,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "重新命名",
                 label_en: "Rename",
                 label_ja: "名前を変更",
+                label_ru: "Переименовать",
                 tokens: &[Literal("F2")],
             },
             ShortcutEntry {
@@ -273,6 +318,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "刪除",
                 label_en: "Delete",
                 label_ja: "ゴミ箱へ移動",
+                label_ru: "Удалить",
                 tokens: &[Delete],
             },
             ShortcutEntry {
@@ -280,6 +326,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "資訊",
                 label_en: "Image Info",
                 label_ja: "画像情報",
+                label_ru: "Информация",
                 tokens: &[Literal("I"), Slash, Combo("{ALT}+Enter")],
             },
             ShortcutEntry {
@@ -287,6 +334,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "縮圖",
                 label_en: "Filmstrip",
                 label_ja: "サムネイル",
+                label_ru: "Миниатюры",
                 tokens: &[Literal("G")],
             },
             ShortcutEntry {
@@ -294,6 +342,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "透明底紋",
                 label_en: "Checkerboard",
                 label_ja: "透明グリッド",
+                label_ru: "Шахматный фон",
                 tokens: &[Literal("T")],
             },
             ShortcutEntry {
@@ -301,6 +350,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "深 / 淺主題",
                 label_en: "Dark / Light Theme",
                 label_ja: "ダーク / ライト",
+                label_ru: "Тёмная / светлая тема",
                 tokens: &[Literal("L")],
             },
             ShortcutEntry {
@@ -308,6 +358,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "視窗置頂",
                 label_en: "Always on Top",
                 label_ja: "最前面に表示",
+                label_ru: "Поверх окон",
                 tokens: &[Combo("{SEC}+T")],
             },
             ShortcutEntry {
@@ -315,6 +366,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "設定",
                 label_en: "Settings",
                 label_ja: "設定",
+                label_ru: "Настройки",
                 tokens: &[Combo("{SEC}+,")],
             },
             ShortcutEntry {
@@ -322,6 +374,7 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "關閉浮層 / 退出目前模式",
                 label_en: "Dismiss / Exit Mode",
                 label_ja: "閉じる / モード終了",
+                label_ru: "Закрыть панель / выйти из режима",
                 tokens: &[Literal("Esc")],
             },
         ],
@@ -331,17 +384,20 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
         title_tw: "滑鼠操作",
         title_en: "Mouse & Trackpad",
         title_ja: "マウス・トラックパッド",
+        title_ru: "Мышь и трекпад",
         entries: &[
             ShortcutEntry {
                 label_cn: "切换适应 / 1:1",
                 label_tw: "切換適應 / 1:1",
                 label_en: "Toggle Fit / 1:1",
                 label_ja: "フィット / 1:1 切替",
+                label_ru: "По окну / 1:1",
                 tokens: &[Localized(
                     "双击画布",
                     "雙擊畫布",
                     "Double-click",
                     "ダブルクリック",
+                    "Двойной щелчок",
                 )],
             },
             ShortcutEntry {
@@ -349,10 +405,17 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "縮放 / 切圖",
                 label_en: "Zoom / Navigate",
                 label_ja: "ズーム / 画像切替",
+                label_ru: "Масштаб / листание",
                 tokens: &[
-                    Localized("滚轮", "滾輪", "Wheel", "ホイール"),
+                    Localized("滚轮", "滾輪", "Wheel", "ホイール", "Колесо"),
                     Slash,
-                    Localized("{SEC}+滚轮", "{SEC}+滾輪", "{SEC}+Wheel", "{SEC}+ホイール"),
+                    Localized(
+                        "{SEC}+滚轮",
+                        "{SEC}+滾輪",
+                        "{SEC}+Wheel",
+                        "{SEC}+ホイール",
+                        "{SEC}+колесо",
+                    ),
                 ],
             },
             ShortcutEntry {
@@ -360,18 +423,27 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "平移圖片",
                 label_en: "Pan Image",
                 label_ja: "画像を移動",
-                tokens: &[Localized("左键拖拽", "左鍵拖曳", "Left Drag", "左ドラッグ")],
+                label_ru: "Перемещение изображения",
+                tokens: &[Localized(
+                    "左键拖拽",
+                    "左鍵拖曳",
+                    "Left Drag",
+                    "左ドラッグ",
+                    "Перетаскивание ЛКМ",
+                )],
             },
             ShortcutEntry {
                 label_cn: "平滑缩放",
                 label_tw: "平滑縮放",
                 label_en: "Pinch to Zoom",
                 label_ja: "ピンチズーム",
+                label_ru: "Плавный масштаб",
                 tokens: &[Localized(
                     "触控板捏合",
                     "觸控板捏合",
                     "Trackpad Pinch",
                     "ピンチ操作",
+                    "Сжатие на трекпаде",
                 )],
             },
             ShortcutEntry {
@@ -379,11 +451,13 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "快速重新命名",
                 label_en: "Quick Rename",
                 label_ja: "名前を素早く変更",
+                label_ru: "Быстрое переименование",
                 tokens: &[Localized(
                     "双击顶栏文件名",
                     "雙擊頂欄檔名",
                     "Double-click Filename",
                     "ファイル名をダブルクリック",
+                    "Двойной щелчок по имени файла",
                 )],
             },
             ShortcutEntry {
@@ -391,11 +465,13 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "右鍵選單",
                 label_en: "Context Menu",
                 label_ja: "コンテキストメニュー",
+                label_ru: "Контекстное меню",
                 tokens: &[Localized(
                     "右键画布",
                     "右鍵畫布",
                     "Right-click",
                     "右クリック",
+                    "Правый щелчок",
                 )],
             },
             ShortcutEntry {
@@ -403,11 +479,13 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 label_tw: "中鍵快捷操作（可設定）",
                 label_en: "Middle Click (Configurable)",
                 label_ja: "中クリック（設定可）",
+                label_ru: "Средняя кнопка (настраивается)",
                 tokens: &[Localized(
                     "中键画布",
                     "中鍵畫布",
                     "Middle-click",
                     "中クリック",
+                    "Средний щелчок",
                 )],
             },
         ],
@@ -421,7 +499,13 @@ mod tests {
     #[test]
     fn shortcut_groups_are_complete_and_resolve_cleanly() {
         assert_eq!(SHORTCUT_GROUPS.len(), 4);
-        let locales = [Locale::ZhCn, Locale::ZhTw, Locale::EnUs, Locale::JaJp];
+        let locales = [
+            Locale::ZhCn,
+            Locale::ZhTw,
+            Locale::EnUs,
+            Locale::JaJp,
+            Locale::RuRu,
+        ];
         for group in SHORTCUT_GROUPS {
             for loc in locales {
                 assert!(!group.title(loc).is_empty());

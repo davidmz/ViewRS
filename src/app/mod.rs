@@ -550,6 +550,7 @@ impl ViewRsApp {
                             Locale::ZhTw => format!("掃描資料夾失敗：{err}"),
                             Locale::EnUs => format!("Failed to scan folder: {err}"),
                             Locale::JaJp => format!("フォルダのスキャンに失敗：{err}"),
+                            Locale::RuRu => format!("Не удалось просканировать папку: {err}"),
                         };
                         app.show_toast(msg, true, cx);
                     }
@@ -1064,14 +1065,20 @@ impl ViewRsApp {
         if self.anim_playing {
             self.start_animation_loop(cx);
             self.show_toast(
-                locale.pick("继续播放", "繼續播放", "Resumed", "再生を再開しました"),
+                locale.pick(
+                    "继续播放",
+                    "繼續播放",
+                    "Resumed",
+                    "再生を再開しました",
+                    "Воспроизведение продолжено",
+                ),
                 false,
                 cx,
             );
         } else {
             self.anim_generation = self.anim_generation.wrapping_add(1);
             self.show_toast(
-                locale.pick("已暂停", "已暫停", "Paused", "一時停止しました"),
+                locale.pick("已暂停", "已暫停", "Paused", "一時停止しました", "Пауза"),
                 false,
                 cx,
             );
@@ -1172,7 +1179,13 @@ impl ViewRsApp {
             if candidate < 0 {
                 let locale = self.locale();
                 self.show_toast(
-                    locale.pick("已是第一张", "已是第一張", "First image", "最初の画像です"),
+                    locale.pick(
+                        "已是第一张",
+                        "已是第一張",
+                        "First image",
+                        "最初の画像です",
+                        "Это первое изображение",
+                    ),
                     false,
                     cx,
                 );
@@ -1186,6 +1199,7 @@ impl ViewRsApp {
                         "已是最後一張",
                         "Last image",
                         "最後の画像です",
+                        "Это последнее изображение",
                     ),
                     false,
                     cx,
@@ -1234,12 +1248,19 @@ impl ViewRsApp {
     fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
         let locale = self.locale();
-        let title = locale.pick("打开图片", "開啟圖片", "Open Image", "画像を開く");
+        let title = locale.pick(
+            "打开图片",
+            "開啟圖片",
+            "Open Image",
+            "画像を開く",
+            "Открыть изображение",
+        );
         let filter = locale.pick(
             "受支持的图片",
             "支援的圖片",
             "Supported Images",
             "対応する画像",
+            "Поддерживаемые изображения",
         );
         let exts = scanner::supported_extensions();
         let task = cx.background_executor().spawn(async move {
@@ -1267,9 +1288,13 @@ impl ViewRsApp {
     /// 打开文件夹对话框并加载该文件夹内全部受支持图片。
     fn open_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
-        let title = self
-            .locale()
-            .pick("打开文件夹", "開啟資料夾", "Open Folder", "フォルダを開く");
+        let title = self.locale().pick(
+            "打开文件夹",
+            "開啟資料夾",
+            "Open Folder",
+            "フォルダを開く",
+            "Открыть папку",
+        );
         let task = cx
             .background_executor()
             .spawn(async move { rfd::FileDialog::new().set_title(title).pick_folder() });
@@ -1307,6 +1332,7 @@ impl ViewRsApp {
                     "至少需要 2 張圖片才能播放投影片",
                     "Need at least 2 images for slideshow",
                     "スライドショーには2枚以上の画像が必要です",
+                    "Для слайд-шоу нужно минимум 2 изображения",
                 ),
                 false,
                 cx,
@@ -1349,6 +1375,7 @@ impl ViewRsApp {
             Locale::ZhTw => format!("投影片已開始 · 每 {secs} 秒切換"),
             Locale::EnUs => format!("Slideshow started · Every {secs}s"),
             Locale::JaJp => format!("スライドショー開始 · {secs}秒ごと"),
+            Locale::RuRu => format!("Слайд-шоу началось · интервал {secs} с"),
         };
         self.show_toast_with_duration(start_msg, Duration::from_millis(900), cx);
         self.spawn_slideshow_timer(window, cx);
@@ -1389,6 +1416,7 @@ impl ViewRsApp {
                     "已退出投影片",
                     "Slideshow stopped",
                     "スライドショーを終了しました",
+                    "Слайд-шоу остановлено",
                 ),
                 Duration::from_millis(650),
                 cx,
@@ -1411,6 +1439,7 @@ impl ViewRsApp {
                     "投影片已暫停",
                     "Slideshow paused",
                     "スライドショーを一時停止しました",
+                    "Слайд-шоу приостановлено",
                 ),
                 Duration::from_millis(650),
                 cx,
@@ -1424,6 +1453,7 @@ impl ViewRsApp {
                     "投影片已繼續",
                     "Slideshow resumed",
                     "スライドショーを再開しました",
+                    "Слайд-шоу возобновлено",
                 ),
                 Duration::from_millis(650),
                 cx,
@@ -1484,6 +1514,7 @@ impl ViewRsApp {
                                 "投影片播放完畢",
                                 "Slideshow finished",
                                 "スライドショーが終了しました",
+                                "Слайд-шоу завершено",
                             ),
                             false,
                             cx,
@@ -1651,12 +1682,14 @@ impl ViewRsApp {
                     "順時針旋轉 90°",
                     "Rotated 90° clockwise",
                     "右に90°回転しました",
+                    "Повёрнуто на 90° по часовой стрелке",
                 ),
                 Rotation::Ccw90 => locale.pick(
                     "逆时针旋转 90°",
                     "逆時針旋轉 90°",
                     "Rotated 90° counter-clockwise",
                     "左に90°回転しました",
+                    "Повёрнуто на 90° против часовой стрелки",
                 ),
             },
             false,
@@ -1715,6 +1748,7 @@ impl ViewRsApp {
                             "已複製圖片",
                             "Image copied",
                             "画像をコピーしました",
+                            "Изображение скопировано",
                         ),
                         false,
                         cx,
@@ -1726,6 +1760,7 @@ impl ViewRsApp {
                             Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
                             Locale::EnUs => format!("Clipboard unavailable: {err}"),
                             Locale::JaJp => format!("クリップボードを利用できません：{err}"),
+                            Locale::RuRu => format!("Буфер обмена недоступен: {err}"),
                         };
                         app.show_toast(msg, true, cx);
                     }

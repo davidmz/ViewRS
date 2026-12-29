@@ -48,6 +48,7 @@ impl ViewRsApp {
                     "檔案已不存在，無法移至資源回收筒",
                     "The file no longer exists",
                     "ファイルが見つかりません",
+                    "Файл не найден, удалить в корзину нельзя",
                 ),
                 true,
                 cx,
@@ -58,7 +59,7 @@ impl ViewRsApp {
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or_else(|| locale.pick("图片", "圖片", "image", "画像"))
+            .unwrap_or_else(|| locale.pick("图片", "圖片", "image", "画像", "изображение"))
             .to_owned();
 
         match trash::delete(&path) {
@@ -128,6 +129,7 @@ impl ViewRsApp {
                     Locale::ZhTw => format!("已移至資源回收筒：{name}"),
                     Locale::EnUs => format!("Moved to Trash: {name}"),
                     Locale::JaJp => format!("ゴミ箱へ移動しました：{name}"),
+                    Locale::RuRu => format!("Перемещено в корзину: {name}"),
                 };
                 self.show_toast(msg, false, cx);
             }
@@ -137,6 +139,7 @@ impl ViewRsApp {
                     Locale::ZhTw => format!("移至資源回收筒失敗：{err}"),
                     Locale::EnUs => format!("Failed to move to Trash: {err}"),
                     Locale::JaJp => format!("ゴミ箱への移動に失敗：{err}"),
+                    Locale::RuRu => format!("Не удалось переместить в корзину: {err}"),
                 };
                 self.show_toast(msg, true, cx);
             }
@@ -200,6 +203,7 @@ impl ViewRsApp {
                     "原始檔案已不存在，無法重新命名",
                     "The source file no longer exists",
                     "元のファイルが見つかりません",
+                    "Исходный файл не найден, переименование невозможно",
                 ),
                 true,
                 cx,
@@ -215,6 +219,7 @@ impl ViewRsApp {
                         "檔案名稱不能為空",
                         "File name cannot be empty",
                         "ファイル名を入力してください",
+                        "Имя файла не может быть пустым",
                     )
                     .to_owned(),
             );
@@ -232,6 +237,7 @@ impl ViewRsApp {
                         "檔案名稱包含無效字元，或不能以 \".\" 結尾",
                         "File name contains invalid characters or ends with \".\"",
                         "無効な文字が含まれているか、\".\" で終わっています",
+                        "Имя содержит недопустимые символы или оканчивается на \".\"",
                     )
                     .to_owned(),
             );
@@ -273,6 +279,7 @@ impl ViewRsApp {
                             "目前資料夾已存在同名檔案",
                             "A file with this name already exists",
                             "同じ名前のファイルが既に存在します",
+                            "Файл с таким именем уже существует",
                         )
                         .to_owned(),
                 );
@@ -286,6 +293,7 @@ impl ViewRsApp {
                 Locale::ZhTw => format!("重新命名失敗：{err}"),
                 Locale::EnUs => format!("Rename failed: {err}"),
                 Locale::JaJp => format!("名前変更に失敗：{err}"),
+                Locale::RuRu => format!("Не удалось переименовать: {err}"),
             });
             cx.notify();
             return;
@@ -329,6 +337,7 @@ impl ViewRsApp {
             Locale::ZhTw => format!("已重新命名為：{new_file_name}"),
             Locale::EnUs => format!("Renamed to: {new_file_name}"),
             Locale::JaJp => format!("名前を変更しました：{new_file_name}"),
+            Locale::RuRu => format!("Переименовано в: {new_file_name}"),
         };
         self.show_toast(msg, false, cx);
     }
@@ -530,13 +539,22 @@ impl ViewRsApp {
             .or_else(|| self.files.get(self.current_index))
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
-            .unwrap_or_else(|| locale.pick("当前图片", "目前圖片", "this image", "この画像"))
+            .unwrap_or_else(|| {
+                locale.pick(
+                    "当前图片",
+                    "目前圖片",
+                    "this image",
+                    "この画像",
+                    "это изображение",
+                )
+            })
             .to_owned();
         let confirm_prompt = match locale {
             Locale::ZhCn => format!("将「{file_name}」移入回收站？"),
             Locale::ZhTw => format!("將「{file_name}」移至資源回收筒？"),
             Locale::EnUs => format!("Move \"{file_name}\" to Trash?"),
             Locale::JaJp => format!("「{file_name}」をゴミ箱へ移動しますか？"),
+            Locale::RuRu => format!("Переместить «{file_name}» в корзину?"),
         };
 
         div()
@@ -576,6 +594,7 @@ impl ViewRsApp {
                                         "移至資源回收筒",
                                         "Move to Trash",
                                         "ゴミ箱へ移動",
+                                        "Удалить в корзину",
                                     )),
                             )
                             .child(
@@ -631,7 +650,13 @@ impl ViewRsApp {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.close_trash_confirm(cx);
                                     }))
-                                    .child(locale.pick("取消", "取消", "Cancel", "キャンセル")),
+                                    .child(locale.pick(
+                                        "取消",
+                                        "取消",
+                                        "Cancel",
+                                        "キャンセル",
+                                        "Отмена",
+                                    )),
                             )
                             .child(
                                 div()
@@ -656,6 +681,7 @@ impl ViewRsApp {
                                         "移至資源回收筒",
                                         "Move to Trash",
                                         "ゴミ箱へ移動",
+                                        "Удалить в корзину",
                                     )),
                             ),
                     ),
@@ -777,7 +803,13 @@ impl ViewRsApp {
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text_primary))
-                            .child(locale.pick("重命名", "重新命名", "Rename", "名前を変更")),
+                            .child(locale.pick(
+                                "重命名",
+                                "重新命名",
+                                "Rename",
+                                "名前を変更",
+                                "Переименовать",
+                            )),
                     )
                     .child(
                         div()
@@ -849,7 +881,7 @@ impl ViewRsApp {
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.close_rename_dialog(w, cx);
                         }))
-                        .child(locale.pick("取消", "取消", "Cancel", "キャンセル")),
+                        .child(locale.pick("取消", "取消", "Cancel", "キャンセル", "Отмена")),
                 )
                 .child(
                     div()
@@ -869,7 +901,7 @@ impl ViewRsApp {
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.confirm_rename(w, cx);
                         }))
-                        .child(locale.pick("确定", "確定", "OK", "確定")),
+                        .child(locale.pick("确定", "確定", "OK", "確定", "ОК")),
                 ),
         );
 

@@ -195,6 +195,7 @@ impl ViewRsApp {
                 "無邊框貼圖 · Esc 退出",
                 "Frameless Fit · Esc to exit",
                 "枠なしフィット · Esc で終了",
+                "Режим без рамки · Esc — выход",
             ),
             true,
             cx,
@@ -243,6 +244,7 @@ impl ViewRsApp {
                     "已退出貼圖模式",
                     "Exited frameless mode",
                     "枠なしモードを終了しました",
+                    "Режим без рамки закрыт",
                 ),
                 false,
                 cx,
@@ -508,6 +510,7 @@ impl ViewRsApp {
                         "適應視窗",
                         "Fit to Window",
                         "ウィンドウに合わせる",
+                        "По размеру окна",
                     ),
                     false,
                     cx,
@@ -532,6 +535,7 @@ impl ViewRsApp {
                 "實際尺寸 1:1",
                 "Actual Size 1:1",
                 "等倍 1:1",
+                "Реальный размер 1:1",
             ),
             false,
             cx,
@@ -688,6 +692,7 @@ impl ViewRsApp {
                     "工具列已恢復",
                     "Toolbar restored",
                     "ツールバーを復元しました",
+                    "Панель инструментов восстановлена",
                 ),
                 false,
                 cx,
@@ -866,6 +871,7 @@ impl ViewRsApp {
                                 "視窗已置頂",
                                 "Always on top enabled",
                                 "常に手前に表示します",
+                                "Окно поверх всех окон",
                             )
                         } else {
                             locale.pick(
@@ -873,6 +879,7 @@ impl ViewRsApp {
                                 "已取消置頂",
                                 "Always on top disabled",
                                 "常に手前に表示を解除しました",
+                                "Закрепление поверх окон снято",
                             )
                         };
                         app.show_toast(msg, false, cx);

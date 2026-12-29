@@ -44,6 +44,7 @@ impl ViewRsApp {
                 "選擇開啟方式",
                 "Choose Application",
                 "アプリケーションを選択",
+                "Выбрать приложение",
             );
             let task = cx.background_executor().spawn(async move {
                 rfd::FileDialog::new()
@@ -69,6 +70,7 @@ impl ViewRsApp {
                             Locale::ZhTw => format!("開啟方式失敗：{err}"),
                             Locale::EnUs => format!("Failed to open with app: {err}"),
                             Locale::JaJp => format!("アプリで開けませんでした：{err}"),
+                            Locale::RuRu => format!("Не удалось открыть в приложении: {err}"),
                         };
                         app.show_toast(msg, true, cx);
                     });
@@ -86,6 +88,7 @@ impl ViewRsApp {
                     Locale::ZhTw => format!("無法開啟系統開啟方式清單：{err}"),
                     Locale::EnUs => format!("Failed to open system Open With dialog: {err}"),
                     Locale::JaJp => format!("システムのアプリ選択画面を開けませんでした：{err}"),
+                    Locale::RuRu => format!("Не удалось открыть список приложений: {err}"),
                 };
                 self.show_toast(msg, true, cx);
             }
@@ -103,6 +106,7 @@ impl ViewRsApp {
                 Locale::ZhTw => format!("無法開啟所在資料夾：{err}"),
                 Locale::EnUs => format!("Failed to reveal file: {err}"),
                 Locale::JaJp => format!("フォルダを開けませんでした：{err}"),
+                Locale::RuRu => format!("Не удалось открыть папку: {err}"),
             };
             self.show_toast(msg, true, cx);
         }
@@ -222,6 +226,7 @@ impl ViewRsApp {
             "複製圖片 (⌘C)",
             "Copy Image (⌘C)",
             "画像をコピー (⌘C)",
+            "Копировать изображение (⌘C)",
         );
         #[cfg(not(target_os = "macos"))]
         let copy_tip = locale.pick(
@@ -229,6 +234,7 @@ impl ViewRsApp {
             "複製圖片 (Ctrl+C)",
             "Copy Image (Ctrl+C)",
             "画像をコピー (Ctrl+C)",
+            "Копировать изображение (Ctrl+C)",
         );
         let theme = self.theme;
         let quick_icon_btn = |id: &'static str,
@@ -282,6 +288,7 @@ impl ViewRsApp {
                     "複製選取文字",
                     "Copy Text",
                     "選択文字をコピー",
+                    "Копировать выделенный текст",
                 )
             } else {
                 locale.pick(
@@ -289,6 +296,7 @@ impl ViewRsApp {
                     "複製全部文字",
                     "Copy All Text",
                     "すべてコピー",
+                    "Копировать весь текст",
                 )
             };
             let copy_shortcut = if has_sel { k_copy } else { "" };
@@ -298,6 +306,7 @@ impl ViewRsApp {
                     "按原行換行複製",
                     "Copy with Line Breaks",
                     "改行を保持してコピー",
+                    "Копировать с переносами строк",
                 )
             } else {
                 locale.pick(
@@ -305,6 +314,7 @@ impl ViewRsApp {
                     "合併為單行複製",
                     "Copy as Single Line",
                     "1行に結合してコピー",
+                    "Копировать одной строкой",
                 )
             };
 
@@ -328,6 +338,7 @@ impl ViewRsApp {
                         "全選文字",
                         "Select All Text",
                         "文字をすべて選択",
+                        "Выделить весь текст",
                     ),
                     k_select_all,
                     false,
@@ -351,6 +362,7 @@ impl ViewRsApp {
                                 "已切換：複製時合併為單行",
                                 "Switched to single-line copy",
                                 "1行結合コピーに切り替えました",
+                                "Включено: копирование одной строкой",
                             )
                         } else {
                             this.locale().pick(
@@ -358,6 +370,7 @@ impl ViewRsApp {
                                 "已切換：複製時按原行換行",
                                 "Switched to multi-line copy",
                                 "改行保持コピーに切り替えました",
+                                "Включено: копирование с переносами",
                             )
                         };
                         this.show_toast(msg, false, cx);
@@ -368,12 +381,13 @@ impl ViewRsApp {
                 let lang_cur = self
                     .ocr_selected_lang
                     .as_deref()
-                    .unwrap_or_else(|| locale.pick("自动", "自動", "Auto", "自動"));
+                    .unwrap_or_else(|| locale.pick("自动", "自動", "Auto", "自動", "Авто"));
                 let lang_label = match locale {
                     Locale::ZhCn => format!("识别语言：{lang_cur}"),
                     Locale::ZhTw => format!("辨識語言：{lang_cur}"),
                     Locale::EnUs => format!("OCR Language: {lang_cur}"),
                     Locale::JaJp => format!("認識言語：{lang_cur}"),
+                    Locale::RuRu => format!("Язык OCR: {lang_cur}"),
                 };
                 panel = panel.child(menu_item(
                     "ctx-ocr-lang",
@@ -397,6 +411,7 @@ impl ViewRsApp {
                         "退出文字辨識",
                         "Exit Live Text",
                         "文字認識を終了",
+                        "Выйти из распознавания",
                     ),
                     "Esc",
                     false,
@@ -415,6 +430,7 @@ impl ViewRsApp {
                     "退出貼圖模式",
                     "Exit Frameless",
                     "枠なし終了",
+                    "Выйти из режима без рамки",
                 )
             } else {
                 locale.pick(
@@ -422,6 +438,7 @@ impl ViewRsApp {
                     "無邊框貼圖",
                     "Frameless Fit",
                     "枠なしフィット",
+                    "Без рамки",
                 )
             };
             let full_label = if is_fullscreen {
@@ -430,9 +447,16 @@ impl ViewRsApp {
                     "退出全螢幕",
                     "Exit Fullscreen",
                     "フルスクリーン終了",
+                    "Выйти из полноэкранного режима",
                 )
             } else {
-                locale.pick("全屏", "全螢幕", "Fullscreen", "フルスクリーン")
+                locale.pick(
+                    "全屏",
+                    "全螢幕",
+                    "Fullscreen",
+                    "フルスクリーン",
+                    "Во весь экран",
+                )
             };
             #[cfg(target_os = "macos")]
             let reveal_label = locale.pick(
@@ -440,6 +464,7 @@ impl ViewRsApp {
                 "在 Finder 中顯示",
                 "Reveal in Finder",
                 "Finder で表示",
+                "Показать в Finder",
             );
             #[cfg(target_os = "windows")]
             let reveal_label = locale.pick(
@@ -447,6 +472,7 @@ impl ViewRsApp {
                 "在檔案總管中顯示",
                 "Show in Explorer",
                 "エクスプローラーで表示",
+                "Показать в Проводнике",
             );
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             let reveal_label = locale.pick(
@@ -454,6 +480,7 @@ impl ViewRsApp {
                 "在檔案管理員中顯示",
                 "Show in Folder",
                 "フォルダで表示",
+                "Показать в папке",
             );
 
             let quick_bar = div()
@@ -479,6 +506,7 @@ impl ViewRsApp {
                         "逆時針旋轉 90° (Shift+R)",
                         "Rotate Left 90° (Shift+R)",
                         "左に90°回転 (Shift+R)",
+                        "Повернуть влево на 90° (Shift+R)",
                     ),
                     Box::new(cx.listener(|this, _, w, cx| {
                         this.close_context_menu(cx);
@@ -493,6 +521,7 @@ impl ViewRsApp {
                         "順時針旋轉 90° (R)",
                         "Rotate Right 90° (R)",
                         "右に90°回転 (R)",
+                        "Повернуть вправо на 90° (R)",
                     ),
                     Box::new(cx.listener(|this, _, w, cx| {
                         this.close_context_menu(cx);
@@ -507,6 +536,7 @@ impl ViewRsApp {
                         "切換適應 / 1:1 (1 / 2)",
                         "Toggle Fit / 1:1 (1 / 2)",
                         "フィット / 1:1 切替 (1 / 2)",
+                        "Вписать / 1:1 (1 / 2)",
                     ),
                     Box::new(cx.listener(|this, _, w, cx| {
                         this.close_context_menu(cx);
@@ -553,7 +583,13 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-info",
                     "icons/info.svg",
-                    locale.pick("图片信息", "圖片資訊", "Image Info", "画像情報"),
+                    locale.pick(
+                        "图片信息",
+                        "圖片資訊",
+                        "Image Info",
+                        "画像情報",
+                        "Сведения об изображении",
+                    ),
                     "I",
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
@@ -575,6 +611,7 @@ impl ViewRsApp {
                         "辨識文字 (OCR)",
                         "Recognize Text (OCR)",
                         "文字認識 (OCR)",
+                        "Распознать текст (OCR)",
                     ),
                     "O",
                     false,
@@ -588,7 +625,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-edit",
                     "icons/crop.svg",
-                    locale.pick("编辑…", "編輯…", "Edit…", "編集…"),
+                    locale.pick("编辑…", "編輯…", "Edit…", "編集…", "Редактировать…"),
                     k_edit,
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
@@ -599,7 +636,13 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-external-open",
                     "icons/play.svg",
-                    locale.pick("打开方式…", "開啟方式…", "Open With…", "別のアプリで開く…"),
+                    locale.pick(
+                        "打开方式…",
+                        "開啟方式…",
+                        "Open With…",
+                        "別のアプリで開く…",
+                        "Открыть в…",
+                    ),
                     k_ext,
                     false,
                     Box::new(cx.listener(|this, _, w, cx| {
@@ -610,7 +653,13 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-export",
                     "icons/convert.svg",
-                    locale.pick("转换格式…", "轉換格式…", "Convert / Export…", "形式変換…"),
+                    locale.pick(
+                        "转换格式…",
+                        "轉換格式…",
+                        "Convert / Export…",
+                        "形式変換…",
+                        "Конвертировать…",
+                    ),
                     k_export,
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
@@ -621,7 +670,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-print",
                     "icons/printer.svg",
-                    locale.pick("打印…", "列印…", "Print…", "印刷…"),
+                    locale.pick("打印…", "列印…", "Print…", "印刷…", "Печать…"),
                     k_print,
                     false,
                     Box::new(cx.listener(|this, _, w, cx| {
@@ -644,7 +693,13 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-rename",
                     "icons/file-image.svg",
-                    locale.pick("重命名…", "重新命名…", "Rename…", "名前を変更…"),
+                    locale.pick(
+                        "重命名…",
+                        "重新命名…",
+                        "Rename…",
+                        "名前を変更…",
+                        "Переименовать…",
+                    ),
                     "F2",
                     false,
                     Box::new(cx.listener(|this, _, w, cx| {
@@ -660,6 +715,7 @@ impl ViewRsApp {
                         "移至資源回收筒",
                         "Move to Trash",
                         "ゴミ箱へ移動",
+                        "Удалить в корзину",
                     ),
                     k_trash,
                     true,
@@ -672,7 +728,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-settings",
                     "icons/settings.svg",
-                    locale.pick("设置…", "設定…", "Settings…", "設定…"),
+                    locale.pick("设置…", "設定…", "Settings…", "設定…", "Настройки…"),
                     k_settings,
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
@@ -685,7 +741,13 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-open",
                     "icons/file-image.svg",
-                    locale.pick("打开图片…", "開啟圖片…", "Open Image…", "画像を開く…"),
+                    locale.pick(
+                        "打开图片…",
+                        "開啟圖片…",
+                        "Open Image…",
+                        "画像を開く…",
+                        "Открыть изображение…",
+                    ),
                     k_open,
                     false,
                     Box::new(cx.listener(|this, _, w, cx| {
@@ -701,6 +763,7 @@ impl ViewRsApp {
                         "開啟資料夾…",
                         "Open Folder…",
                         "フォルダを開く…",
+                        "Открыть папку…",
                     ),
                     k_open_dir,
                     false,
@@ -713,7 +776,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-settings",
                     "icons/settings.svg",
-                    locale.pick("设置…", "設定…", "Settings…", "設定…"),
+                    locale.pick("设置…", "設定…", "Settings…", "設定…", "Настройки…"),
                     k_settings,
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {

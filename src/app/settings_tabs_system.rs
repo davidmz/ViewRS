@@ -72,6 +72,7 @@ impl ViewRsApp {
                         "正在讀取關聯狀態…",
                         "Checking file associations…",
                         "関連付け状態を読み込み中…",
+                        "Проверка ассоциаций файлов…",
                     )),
             );
         } else {
@@ -90,7 +91,7 @@ impl ViewRsApp {
                     format!(
                         "{} · {}",
                         handler_name,
-                        locale.pick("去切换 ›", "去切換 ›", "Switch ›", "変更 ›")
+                        locale.pick("去切换 ›", "去切換 ›", "Switch ›", "変更 ›", "Сменить ›")
                     )
                 } else {
                     handler_name.to_owned()
@@ -300,6 +301,7 @@ impl ViewRsApp {
                                 "開啟系統設定…",
                                 "System Settings…",
                                 "システム設定を開く…",
+                                "Системные настройки…",
                             )),
                     )
                     .child(
@@ -321,9 +323,15 @@ impl ViewRsApp {
                                 this.apply_associations(cx);
                             }))
                             .child(if self.assoc_applying {
-                                locale.pick("应用中…", "套用中…", "Applying…", "適用中…")
+                                locale.pick(
+                                    "应用中…",
+                                    "套用中…",
+                                    "Applying…",
+                                    "適用中…",
+                                    "Применение…",
+                                )
                             } else {
-                                locale.pick("应用", "套用", "Apply", "適用")
+                                locale.pick("应用", "套用", "Apply", "適用", "Применить")
                             }),
                     ),
             );
@@ -353,6 +361,9 @@ impl ViewRsApp {
                                 Locale::JaJp => {
                                     format!("{selected_count} / {total} 形式を選択中")
                                 }
+                                Locale::RuRu => {
+                                    format!("Выбрано {selected_count} / {total} форматов")
+                                }
                             },
                         ))
                         .child(
@@ -362,7 +373,7 @@ impl ViewRsApp {
                                 .gap_1p5()
                                 .child(quick_btn(
                                     "assoc-common-btn",
-                                    locale.pick("常用", "常用", "Common", "よく使う"),
+                                    locale.pick("常用", "常用", "Common", "よく使う", "Частые"),
                                     |this, cx| {
                                         this.assoc_selected = associations::common_extensions();
                                         cx.notify();
@@ -370,7 +381,7 @@ impl ViewRsApp {
                                 ))
                                 .child(quick_btn(
                                     "assoc-all-btn",
-                                    locale.pick("全选", "全選", "All", "すべて"),
+                                    locale.pick("全选", "全選", "All", "すべて", "Все"),
                                     |this, cx| {
                                         this.assoc_selected =
                                             associations::all_supported_extensions();
@@ -379,7 +390,7 @@ impl ViewRsApp {
                                 ))
                                 .child(quick_btn(
                                     "assoc-none-btn",
-                                    locale.pick("清空", "清空", "None", "解除"),
+                                    locale.pick("清空", "清空", "None", "解除", "Снять"),
                                     |this, cx| {
                                         this.assoc_selected.clear();
                                         cx.notify();
@@ -393,9 +404,16 @@ impl ViewRsApp {
                                             "重新整理中…",
                                             "Refreshing…",
                                             "更新中…",
+                                            "Обновление…",
                                         )
                                     } else {
-                                        locale.pick("刷新", "重新整理", "Refresh", "更新")
+                                        locale.pick(
+                                            "刷新",
+                                            "重新整理",
+                                            "Refresh",
+                                            "更新",
+                                            "Обновить",
+                                        )
                                     },
                                     |this, cx| {
                                         this.refresh_associations(cx);
@@ -415,6 +433,7 @@ impl ViewRsApp {
                 "Windows 檔案總管縮圖",
                 "Windows Explorer Thumbnails",
                 "Windows エクスプローラーのサムネイル",
+                "Миниатюры в Проводнике Windows",
             );
             let thumb_desc = if has_thumb_dll {
                 locale.pick(
@@ -422,6 +441,7 @@ impl ViewRsApp {
                     "JXL · SVGZ · TGA · PNM · QOI · ICO · 大圖 TIFF",
                     "JXL · SVGZ · TGA · PNM · QOI · ICO · Large TIFF",
                     "JXL · SVGZ · TGA · PNM · QOI · ICO · 大容量 TIFF",
+                    "JXL · SVGZ · TGA · PNM · QOI · ICO · большие TIFF",
                 )
             } else {
                 locale.pick(
@@ -429,6 +449,7 @@ impl ViewRsApp {
                     "找不到 viewrs_thumb.dll",
                     "viewrs_thumb.dll not found",
                     "viewrs_thumb.dll が見つかりません",
+                    "viewrs_thumb.dll не найден",
                 )
             };
             let thumb_switch = settings_switch_pill(
@@ -445,6 +466,7 @@ impl ViewRsApp {
                                 "找不到 viewrs_thumb.dll",
                                 "viewrs_thumb.dll not found",
                                 "viewrs_thumb.dll が見つかりません",
+                                "viewrs_thumb.dll не найден",
                             ),
                             true,
                             cx,
@@ -460,6 +482,7 @@ impl ViewRsApp {
                                     "已啟用檔案總管縮圖",
                                     "Explorer thumbnails enabled",
                                     "エクスプローラーのサムネイルを有効化しました",
+                                    "Миниатюры Проводника включены",
                                 )
                             } else {
                                 loc.pick(
@@ -467,6 +490,7 @@ impl ViewRsApp {
                                     "已停用檔案總管縮圖",
                                     "Explorer thumbnails disabled",
                                     "エクスプローラーのサムネイルを無効化しました",
+                                    "Миниатюры Проводника отключены",
                                 )
                             };
                             this.show_toast(msg, false, cx);
@@ -540,12 +564,12 @@ impl ViewRsApp {
 
         let update_btn_label = if self.update_checking {
             locale
-                .pick("检查中…", "檢查中…", "Checking…", "確認中…")
+                .pick("检查中…", "檢查中…", "Checking…", "確認中…", "Проверка…")
                 .to_owned()
         } else if let Some(ref u) = self.available_update {
             format!(
                 "{} v{}",
-                locale.pick("更新", "更新", "Update", "更新"),
+                locale.pick("更新", "更新", "Update", "更新", "Обновить"),
                 u.version
             )
         } else {
@@ -555,6 +579,7 @@ impl ViewRsApp {
                     "檢查更新",
                     "Check for Updates",
                     "アップデートを確認",
+                    "Проверить обновления",
                 )
                 .to_owned()
         };
@@ -628,6 +653,7 @@ impl ViewRsApp {
                                 "更新與重設",
                                 "Updates & Reset",
                                 "更新とリセット",
+                                "Обновления и сброс",
                             )),
                     )
                     .child(
@@ -667,6 +693,7 @@ impl ViewRsApp {
                                                         "自動檢查更新",
                                                         "Auto-Check Updates",
                                                         "自動でアップデートを確認",
+                                                        "Автопроверка обновлений",
                                                     )),
                                             ),
                                     )
@@ -710,6 +737,7 @@ impl ViewRsApp {
                                                         "軟體更新",
                                                         "Software Update",
                                                         "ソフトウェア更新",
+                                                        "Обновление ПО",
                                                     )),
                                             ),
                                     )
@@ -760,6 +788,7 @@ impl ViewRsApp {
                                                         "更新中…",
                                                         "Updating…",
                                                         "更新中…",
+                                                        "Обновление…",
                                                     )
                                                     .to_owned()
                                             } else if self.available_update.is_some() {
@@ -769,6 +798,7 @@ impl ViewRsApp {
                                                         "立即更新",
                                                         "Update Now",
                                                         "今すぐ更新",
+                                                        "Обновить сейчас",
                                                     )
                                                     .to_owned()
                                             } else {
@@ -805,6 +835,7 @@ impl ViewRsApp {
                                                         "恢復預設設定",
                                                         "Reset Settings",
                                                         "デフォルト設定に戻す",
+                                                        "Сбросить настройки",
                                                     )),
                                             ),
                                     )
@@ -832,6 +863,7 @@ impl ViewRsApp {
                                                 "重設",
                                                 "Reset",
                                                 "リセット",
+                                                "Сбросить",
                                             )),
                                     ),
                             )
@@ -864,6 +896,7 @@ impl ViewRsApp {
                                                         "問題回報",
                                                         "Feedback & Issues",
                                                         "不具合報告",
+                                                        "Отзывы и ошибки",
                                                     )),
                                             ),
                                     )
@@ -931,6 +964,9 @@ impl ViewRsApp {
                                             Locale::JaJp => {
                                                 format!("新バージョン v{} が利用可能", info.version)
                                             }
+                                            Locale::RuRu => {
+                                                format!("Доступна новая версия v{}", info.version)
+                                            }
                                         }),
                                 )
                                 .child(div().text_xs().text_color(rgb(palette.text_muted)).child(
@@ -961,6 +997,7 @@ impl ViewRsApp {
                                     "發佈頁 ↗",
                                     "Release ↗",
                                     "リリース ↗",
+                                    "Релиз ↗",
                                 )),
                         ),
                 );
@@ -1014,6 +1051,7 @@ impl ViewRsApp {
                                 "準備下載…",
                                 "Preparing download…",
                                 "ダウンロード準備中…",
+                                "Подготовка загрузки…",
                             )
                             .to_owned(),
                         String::new(),
@@ -1021,8 +1059,13 @@ impl ViewRsApp {
                     ),
                     1 => {
                         let dl_mb = downloaded as f64 / (1024.0 * 1024.0);
-                        let dl_prefix =
-                            locale.pick("正在下载", "正在下載", "Downloading", "ダウンロード中");
+                        let dl_prefix = locale.pick(
+                            "正在下载",
+                            "正在下載",
+                            "Downloading",
+                            "ダウンロード中",
+                            "Загрузка",
+                        );
                         if total > 0 {
                             let tot_mb = total as f64 / (1024.0 * 1024.0);
                             let ratio = (downloaded as f32 / total as f32).clamp(0.0, 1.0);
@@ -1046,6 +1089,7 @@ impl ViewRsApp {
                                 "校驗安裝包…",
                                 "Verifying package…",
                                 "パッケージ検証中…",
+                                "Проверка пакета…",
                             )
                             .to_owned(),
                         "100%".to_owned(),
@@ -1058,6 +1102,7 @@ impl ViewRsApp {
                                 "正在啟動更新…",
                                 "Launching installer…",
                                 "インストーラー起動中…",
+                                "Запуск установщика…",
                             )
                             .to_owned(),
                         "100%".to_owned(),
@@ -1110,6 +1155,7 @@ impl ViewRsApp {
                             "可攜版請前往下載頁下載 .zip 替換更新",
                             "Portable build: download the .zip package to update",
                             "ポータブル版はダウンロードページから .zip を取得して更新してください",
+                            "Портативная версия: скачайте .zip на странице загрузки",
                         )),
                 );
             } else {
@@ -1136,11 +1182,23 @@ impl ViewRsApp {
                             this.start_update_download(cx);
                         }))
                         .child(if self.update_downloading {
-                            locale.pick("更新中…", "更新中…", "Updating…", "更新中…")
+                            locale.pick("更新中…", "更新中…", "Updating…", "更新中…", "Обновление…")
                         } else if can_auto {
-                            locale.pick("立即更新", "立即更新", "Update Now", "今すぐ更新")
+                            locale.pick(
+                                "立即更新",
+                                "立即更新",
+                                "Update Now",
+                                "今すぐ更新",
+                                "Обновить сейчас",
+                            )
                         } else {
-                            locale.pick("前往下载", "前往下載", "Download", "ダウンロード")
+                            locale.pick(
+                                "前往下载",
+                                "前往下載",
+                                "Download",
+                                "ダウンロード",
+                                "Скачать",
+                            )
                         }),
                 ),
             );

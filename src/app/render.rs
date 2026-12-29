@@ -50,6 +50,7 @@ impl ViewRsApp {
                         "拖放圖片或資料夾到此處",
                         "Drop an image or folder here",
                         "画像またはフォルダをここにドロップ",
+                        "Перетащите изображение или папку сюда",
                     )),
             )
             .child({
@@ -83,6 +84,7 @@ impl ViewRsApp {
                                 "開啟圖片…",
                                 "Open Image…",
                                 "画像を開く…",
+                                "Открыть изображение…",
                             )),
                     )
                     .child(
@@ -108,6 +110,7 @@ impl ViewRsApp {
                                 "開啟資料夾…",
                                 "Open Folder…",
                                 "フォルダを開く…",
+                                "Открыть папку…",
                             )),
                     )
             })
@@ -130,7 +133,7 @@ impl ViewRsApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_assoc_dialog(cx);
                             }))
-                            .child(locale.pick("设置", "設定", "Settings", "設定")),
+                            .child(locale.pick("设置", "設定", "Settings", "設定", "Настройки")),
                     ),
             )
     }
@@ -152,7 +155,13 @@ impl ViewRsApp {
         let prev = div()
             .id("stage-prev-btn")
             .tooltip(build_tooltip(
-                locale.pick("上一张（←）", "上一張（←）", "Previous (←)", "前の画像 (←)"),
+                locale.pick(
+                    "上一张（←）",
+                    "上一張（←）",
+                    "Previous (←)",
+                    "前の画像 (←)",
+                    "Предыдущее (←)",
+                ),
                 theme,
             ))
             .on_hover(cx.listener(|this, hovered, _, cx| {
@@ -183,7 +192,13 @@ impl ViewRsApp {
         let next = div()
             .id("stage-next-btn")
             .tooltip(build_tooltip(
-                locale.pick("下一张（→）", "下一張（→）", "Next (→)", "次の画像 (→)"),
+                locale.pick(
+                    "下一张（→）",
+                    "下一張（→）",
+                    "Next (→)",
+                    "次の画像 (→)",
+                    "Следующее (→)",
+                ),
                 theme,
             ))
             .on_hover(cx.listener(|this, hovered, _, cx| {
@@ -1117,6 +1132,7 @@ impl Render for ViewRsApp {
                         "無法讀取該圖片",
                         "Unable to load image",
                         "画像を読み込めません",
+                        "Не удалось загрузить изображение",
                     )
                     .to_owned()
             });

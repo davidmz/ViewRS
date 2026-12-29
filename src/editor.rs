@@ -138,15 +138,15 @@ impl ResizePreset {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Original => locale.pick("原尺寸", "原尺寸", "Original", "元のサイズ"),
+            Self::Original => locale.pick("原尺寸", "原尺寸", "Original", "元のサイズ", "Исходный"),
             Self::Percent(75) => "75%",
             Self::Percent(50) => "50%",
             Self::Percent(25) => "25%",
             Self::MaxEdge(3840) => "≤3840",
             Self::MaxEdge(1920) => "≤1920",
             Self::MaxEdge(1080) => "≤1080",
-            Self::Percent(_) => locale.pick("比例", "比例", "Scale", "比率"),
-            Self::MaxEdge(_) => locale.pick("限长", "限長", "Max", "上限"),
+            Self::Percent(_) => locale.pick("比例", "比例", "Scale", "比率", "Процент"),
+            Self::MaxEdge(_) => locale.pick("限长", "限長", "Max", "上限", "Макс."),
         }
     }
 
@@ -231,7 +231,7 @@ impl CropAspect {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Free => locale.pick("自由", "自由", "Free", "自由"),
+            Self::Free => locale.pick("自由", "自由", "Free", "自由", "Свободно"),
             Self::Square => "1:1",
             Self::Landscape43 => "4:3",
             Self::Landscape169 => "16:9",

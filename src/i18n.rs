@@ -1,4 +1,4 @@
-//! ViewRS 轻量零依赖多语言支持（简体中文 / 繁體中文 / English / 日本語 + 跟随系统）。
+//! ViewRS 轻量零依赖多语言支持（简体中文 / 繁體中文 / English / 日本語 / Русский + 跟随系统）。
 //!
 //! 所有文案查表均为编译期 `&'static str` 零堆分配；系统语言检测通过 `OnceLock` 仅执行一次，
 //! 切换语言时立即生效无需重启。
@@ -20,11 +20,20 @@ pub enum LanguagePref {
     EnUs,
     /// 日本語。
     JaJp,
+    /// Русский。
+    RuRu,
 }
 
 impl LanguagePref {
     /// 全部可选语言项。
-    pub const ALL: &'static [Self] = &[Self::Auto, Self::ZhCn, Self::ZhTw, Self::EnUs, Self::JaJp];
+    pub const ALL: &'static [Self] = &[
+        Self::Auto,
+        Self::ZhCn,
+        Self::ZhTw,
+        Self::EnUs,
+        Self::JaJp,
+        Self::RuRu,
+    ];
 
     /// 序列化为 `settings.ini` 配置值。
     #[must_use]
@@ -35,6 +44,7 @@ impl LanguagePref {
             Self::ZhTw => "zh-TW",
             Self::EnUs => "en-US",
             Self::JaJp => "ja-JP",
+            Self::RuRu => "ru-RU",
         }
     }
 
@@ -47,6 +57,7 @@ impl LanguagePref {
             "zh-tw" | "zh_tw" | "zh-hk" | "zh-hant" => Some(Self::ZhTw),
             "en" | "en-us" | "en_us" => Some(Self::EnUs),
             "ja" | "ja-jp" | "ja_jp" => Some(Self::JaJp),
+            "ru" | "ru-ru" | "ru_ru" => Some(Self::RuRu),
             _ => None,
         }
     }
@@ -55,11 +66,12 @@ impl LanguagePref {
     #[must_use]
     pub const fn chip_label(self, active: Locale) -> &'static str {
         match self {
-            Self::Auto => active.pick("跟随系统", "跟隨系統", "System", "システム"),
+            Self::Auto => active.pick("跟随系统", "跟隨系統", "System", "システム", "Системный"),
             Self::ZhCn => "简体中文",
             Self::ZhTw => "繁體中文",
             Self::EnUs => "English",
             Self::JaJp => "日本語",
+            Self::RuRu => "Русский",
         }
     }
 }
@@ -76,6 +88,8 @@ pub enum Locale {
     EnUs,
     /// 日本語。
     JaJp,
+    /// Русский。
+    RuRu,
 }
 
 impl Locale {
@@ -88,6 +102,7 @@ impl Locale {
             LanguagePref::ZhTw => Self::ZhTw,
             LanguagePref::EnUs => Self::EnUs,
             LanguagePref::JaJp => Self::JaJp,
+            LanguagePref::RuRu => Self::RuRu,
         }
     }
 
@@ -99,12 +114,14 @@ impl Locale {
         zh_tw: &'static str,
         en_us: &'static str,
         ja_jp: &'static str,
+        ru_ru: &'static str,
     ) -> &'static str {
         match self {
             Self::ZhCn => zh_cn,
             Self::ZhTw => zh_tw,
             Self::EnUs => en_us,
             Self::JaJp => ja_jp,
+            Self::RuRu => ru_ru,
         }
     }
 
@@ -114,6 +131,7 @@ impl Locale {
         match self {
             Self::ZhCn | Self::ZhTw | Self::JaJp => format!("{secs}秒"),
             Self::EnUs => format!("{secs}s"),
+            Self::RuRu => format!("{secs}с"),
         }
     }
 
@@ -125,6 +143,7 @@ impl Locale {
             Self::ZhTw => format!("{count}張"),
             Self::EnUs => count.to_string(),
             Self::JaJp => format!("{count}枚"),
+            Self::RuRu => count.to_string(),
         }
     }
 }
@@ -155,6 +174,9 @@ pub fn parse_locale_tag(raw: &str) -> Option<Locale> {
     }
     if cleaned.starts_with("ja") {
         return Some(Locale::JaJp);
+    }
+    if cleaned == "ru" || cleaned.starts_with("ru-") {
+        return Some(Locale::RuRu);
     }
     Some(Locale::EnUs)
 }
@@ -244,6 +266,10 @@ mod tests {
         assert_eq!(parse_locale_tag("zh-Hant-TW"), Some(Locale::ZhTw));
         assert_eq!(parse_locale_tag("ja-JP"), Some(Locale::JaJp));
         assert_eq!(parse_locale_tag("ja_JP.UTF-8"), Some(Locale::JaJp));
+        assert_eq!(parse_locale_tag("ru-RU"), Some(Locale::RuRu));
+        assert_eq!(parse_locale_tag("ru_RU.UTF-8"), Some(Locale::RuRu));
+        assert_eq!(parse_locale_tag("ru"), Some(Locale::RuRu));
+        assert_eq!(parse_locale_tag("rue"), Some(Locale::EnUs));
         assert_eq!(parse_locale_tag("en-US"), Some(Locale::EnUs));
         assert_eq!(parse_locale_tag("fr-FR"), Some(Locale::EnUs));
         assert_eq!(parse_locale_tag("C"), None);

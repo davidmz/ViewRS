@@ -168,6 +168,7 @@ impl ViewRsApp {
                     "請先開啟一張圖片",
                     "Open an image first",
                     "先に画像を開いてください",
+                    "Сначала откройте изображение",
                 ),
                 false,
                 cx,
@@ -374,6 +375,7 @@ impl ViewRsApp {
                                 "未辨識到文字",
                                 "No text detected",
                                 "文字が見つかりません",
+                                "Текст не распознан",
                             ),
                             false,
                             cx,
@@ -408,6 +410,7 @@ impl ViewRsApp {
                     Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
                     Locale::EnUs => format!("Clipboard unavailable: {err}"),
                     Locale::JaJp => format!("クリップボードを利用できません：{err}"),
+                    Locale::RuRu => format!("Буфер обмена недоступен: {err}"),
                 };
                 self.show_toast(msg, true, cx);
             }
@@ -424,6 +427,7 @@ impl ViewRsApp {
                 Locale::ZhTw => format!("已複製：{preview}"),
                 Locale::EnUs => format!("Copied: {preview}"),
                 Locale::JaJp => format!("コピーしました：{preview}"),
+                Locale::RuRu => format!("Скопировано: {preview}"),
             };
             self.copy_text_to_clipboard(&selected, msg, cx);
             return;
@@ -440,6 +444,7 @@ impl ViewRsApp {
             Locale::ZhTw => format!("已複製全部 {count} 行文字"),
             Locale::EnUs => format!("Copied all {count} lines"),
             Locale::JaJp => format!("全 {count} 行をコピーしました"),
+            Locale::RuRu => format!("Скопированы все строки: {count}"),
         };
         self.copy_text_to_clipboard(&text, msg, cx);
     }
@@ -683,7 +688,7 @@ impl ViewRsApp {
                             .size(px(11.0))
                             .text_color(rgb(primary_fg)),
                     )
-                    .child(locale.pick("复制", "複製", "Copy", "コピー")),
+                    .child(locale.pick("复制", "複製", "Copy", "コピー", "Копировать")),
             );
         }
 
@@ -721,6 +726,7 @@ impl ViewRsApp {
                         "正在辨識文字…",
                         "Recognizing text…",
                         "文字認識中…",
+                        "Распознавание текста…",
                     )),
             )
             .child(

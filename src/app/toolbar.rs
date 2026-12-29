@@ -248,6 +248,7 @@ impl ViewRsApp {
                 "暫停播放（F5）",
                 "Pause Slideshow (F5)",
                 "スライドショー一時停止 (F5)",
+                "Пауза слайд-шоу (F5)",
             )
         } else {
             locale.pick(
@@ -255,6 +256,7 @@ impl ViewRsApp {
                 "投影片（F5）",
                 "Slideshow (F5)",
                 "スライドショー (F5)",
+                "Слайд-шоу (F5)",
             )
         };
         let full_icon = if is_fullscreen {
@@ -268,6 +270,7 @@ impl ViewRsApp {
                 "退出全螢幕（F11）",
                 "Exit Fullscreen (F11)",
                 "フルスクリーン終了 (F11)",
+                "Выйти из полного экрана (F11)",
             )
         } else {
             locale.pick(
@@ -275,6 +278,7 @@ impl ViewRsApp {
                 "全螢幕（F11）",
                 "Fullscreen (F11)",
                 "フルスクリーン (F11)",
+                "Полный экран (F11)",
             )
         };
         #[cfg(target_os = "macos")]
@@ -283,6 +287,7 @@ impl ViewRsApp {
             "開啟圖片（⌘O）",
             "Open Image (⌘O)",
             "画像を開く (⌘O)",
+            "Открыть изображение (⌘O)",
         );
         #[cfg(not(target_os = "macos"))]
         let open_tip = locale.pick(
@@ -290,6 +295,7 @@ impl ViewRsApp {
             "開啟圖片（Ctrl+O）",
             "Open Image (Ctrl+O)",
             "画像を開く (Ctrl+O)",
+            "Открыть изображение (Ctrl+O)",
         );
         #[cfg(target_os = "macos")]
         let open_dir_tip = locale.pick(
@@ -297,6 +303,7 @@ impl ViewRsApp {
             "開啟資料夾（⇧⌘O）",
             "Open Folder (⇧⌘O)",
             "フォルダを開く (⇧⌘O)",
+            "Открыть папку (⇧⌘O)",
         );
         #[cfg(not(target_os = "macos"))]
         let open_dir_tip = locale.pick(
@@ -304,6 +311,7 @@ impl ViewRsApp {
             "開啟資料夾（Ctrl+Shift+O）",
             "Open Folder (Ctrl+Shift+O)",
             "フォルダを開く (Ctrl+Shift+O)",
+            "Открыть папку (Ctrl+Shift+O)",
         );
         #[cfg(target_os = "macos")]
         let copy_tip = locale.pick(
@@ -311,6 +319,7 @@ impl ViewRsApp {
             "複製圖片（⌘C）",
             "Copy Image (⌘C)",
             "画像をコピー (⌘C)",
+            "Копировать изображение (⌘C)",
         );
         #[cfg(not(target_os = "macos"))]
         let copy_tip = locale.pick(
@@ -318,24 +327,39 @@ impl ViewRsApp {
             "複製圖片（Ctrl+C）",
             "Copy Image (Ctrl+C)",
             "画像をコピー (Ctrl+C)",
+            "Копировать изображение (Ctrl+C)",
         );
         #[cfg(target_os = "macos")]
-        let print_tip = locale.pick("打印（⌘P）", "列印（⌘P）", "Print (⌘P)", "印刷 (⌘P)");
+        let print_tip = locale.pick(
+            "打印（⌘P）",
+            "列印（⌘P）",
+            "Print (⌘P)",
+            "印刷 (⌘P)",
+            "Печать (⌘P)",
+        );
         #[cfg(not(target_os = "macos"))]
         let print_tip = locale.pick(
             "打印（Ctrl+P）",
             "列印（Ctrl+P）",
             "Print (Ctrl+P)",
             "印刷 (Ctrl+P)",
+            "Печать (Ctrl+P)",
         );
         #[cfg(target_os = "macos")]
-        let edit_tip = locale.pick("编辑（⌘E）", "編輯（⌘E）", "Edit (⌘E)", "編集 (⌘E)");
+        let edit_tip = locale.pick(
+            "编辑（⌘E）",
+            "編輯（⌘E）",
+            "Edit (⌘E)",
+            "編集 (⌘E)",
+            "Редактировать (⌘E)",
+        );
         #[cfg(not(target_os = "macos"))]
         let edit_tip = locale.pick(
             "编辑（Ctrl+E）",
             "編輯（Ctrl+E）",
             "Edit (Ctrl+E)",
             "編集 (Ctrl+E)",
+            "Редактировать (Ctrl+E)",
         );
         #[cfg(target_os = "macos")]
         let export_tip = locale.pick(
@@ -343,6 +367,7 @@ impl ViewRsApp {
             "轉換格式（⌘S）",
             "Convert / Export (⌘S)",
             "形式変換 / 書き出し (⌘S)",
+            "Преобразовать / экспортировать (⌘S)",
         );
         #[cfg(not(target_os = "macos"))]
         let export_tip = locale.pick(
@@ -350,24 +375,39 @@ impl ViewRsApp {
             "轉換格式（Ctrl+S）",
             "Convert / Export (Ctrl+S)",
             "形式変換 / 書き出し (Ctrl+S)",
+            "Преобразовать / экспортировать (Ctrl+S)",
         );
         #[cfg(target_os = "macos")]
-        let assoc_tip = locale.pick("设置（⌘,）", "設定（⌘,）", "Settings (⌘,)", "設定 (⌘,)");
+        let assoc_tip = locale.pick(
+            "设置（⌘,）",
+            "設定（⌘,）",
+            "Settings (⌘,)",
+            "設定 (⌘,)",
+            "Настройки (⌘,)",
+        );
         #[cfg(not(target_os = "macos"))]
         let assoc_tip = locale.pick(
             "设置（Ctrl+,）",
             "設定（Ctrl+,）",
             "Settings (Ctrl+,)",
             "設定 (Ctrl+,)",
+            "Настройки (Ctrl+,)",
         );
         #[cfg(target_os = "macos")]
-        let trash_tip = locale.pick("删除（⌫）", "刪除（⌫）", "Delete (⌫)", "削除 (⌫)");
+        let trash_tip = locale.pick(
+            "删除（⌫）",
+            "刪除（⌫）",
+            "Delete (⌫)",
+            "削除 (⌫)",
+            "Удалить (⌫)",
+        );
         #[cfg(not(target_os = "macos"))]
         let trash_tip = locale.pick(
             "删除（Delete）",
             "刪除（Delete）",
             "Delete (Delete)",
             "削除 (Delete)",
+            "Удалить (Delete)",
         );
 
         let theme = self.theme;
@@ -420,6 +460,7 @@ impl ViewRsApp {
                     "逆時針旋轉（Shift+R）",
                     "Rotate Left (Shift+R)",
                     "左に90°回転 (Shift+R)",
+                    "Повернуть влево (Shift+R)",
                 ),
                 theme,
                 palette,
@@ -436,6 +477,7 @@ impl ViewRsApp {
                     "順時針旋轉（R）",
                     "Rotate Right (R)",
                     "右に90°回転 (R)",
+                    "Повернуть вправо (R)",
                 ),
                 theme,
                 palette,
@@ -452,6 +494,7 @@ impl ViewRsApp {
                     "切換檢視：適應 / 1:1 / 貼圖（1 / 2 / 3）",
                     "Cycle View: Fit / 1:1 / Frameless (1 / 2 / 3)",
                     "表示切替：フィット / 1:1 / 枠なし (1 / 2 / 3)",
+                    "Сменить вид: по окну / 1:1 / без рамки (1 / 2 / 3)",
                 ),
                 theme,
                 palette,
@@ -463,7 +506,13 @@ impl ViewRsApp {
             .child(toolbar_icon_button(
                 "info",
                 "icons/info.svg",
-                locale.pick("信息（I）", "資訊（I）", "Image Info (I)", "画像情報 (I)"),
+                locale.pick(
+                    "信息（I）",
+                    "資訊（I）",
+                    "Image Info (I)",
+                    "画像情報 (I)",
+                    "Свойства изображения (I)",
+                ),
                 theme,
                 palette,
                 self.show_info,
@@ -554,6 +603,7 @@ impl ViewRsApp {
                     "視窗置頂（Ctrl+T）",
                     "Always on Top (Ctrl+T)",
                     "常に手前に表示 (Ctrl+T)",
+                    "Поверх всех окон (Ctrl+T)",
                 ),
                 theme,
                 palette,
@@ -599,7 +649,7 @@ impl ViewRsApp {
                 (
                     name,
                     locale
-                        .pick("加载中…", "載入中…", "Loading…", "読み込み中…")
+                        .pick("加载中…", "載入中…", "Loading…", "読み込み中…", "Загрузка…")
                         .to_owned(),
                 )
             })
@@ -658,7 +708,7 @@ impl ViewRsApp {
         if let Some(ref update) = self.available_update {
             let label = format!(
                 "{} v{}",
-                locale.pick("更新", "更新", "Update", "更新"),
+                locale.pick("更新", "更新", "Update", "更新", "Обновить"),
                 update.version
             );
             actions = actions.child(
@@ -670,6 +720,7 @@ impl ViewRsApp {
                             "發現新版本，點擊查看",
                             "Update available — click to view",
                             "新しいバージョンがあります",
+                            "Доступно обновление — нажмите, чтобы посмотреть",
                         ),
                         theme,
                     ))
@@ -719,7 +770,7 @@ impl ViewRsApp {
                     .child(window_control_button(
                         "win-min",
                         "icons/minus.svg",
-                        locale.pick("最小化", "最小化", "Minimize", "最小化"),
+                        locale.pick("最小化", "最小化", "Minimize", "最小化", "Свернуть"),
                         theme,
                         WindowControlArea::Min,
                         palette,
@@ -734,6 +785,7 @@ impl ViewRsApp {
                             "最大化 / 還原",
                             "Maximize / Restore",
                             "最大化 / 元に戻す",
+                            "Развернуть / восстановить",
                         ),
                         theme,
                         WindowControlArea::Max,
@@ -744,7 +796,7 @@ impl ViewRsApp {
                     .child(window_control_button(
                         "win-close",
                         "icons/x.svg",
-                        locale.pick("关闭", "關閉", "Close", "閉じる"),
+                        locale.pick("关闭", "關閉", "Close", "閉じる", "Закрыть"),
                         theme,
                         WindowControlArea::Close,
                         palette,
@@ -844,6 +896,7 @@ impl ViewRsApp {
                                         "重新命名（F2 / 雙擊）",
                                         "Rename (F2 / Double-Click)",
                                         "名前変更 (F2 / ダブルクリック)",
+                                        "Переименовать (F2 / двойной щелчок)",
                                     ),
                                     theme,
                                 ))
@@ -939,6 +992,7 @@ impl ViewRsApp {
                 "繼續投影片（Space）",
                 "Resume Slideshow (Space)",
                 "再開 (Space)",
+                "Продолжить слайд-шоу (Space)",
             )
         } else {
             locale.pick(
@@ -946,6 +1000,7 @@ impl ViewRsApp {
                 "暫停投影片（Space）",
                 "Pause Slideshow (Space)",
                 "一時停止 (Space)",
+                "Приостановить слайд-шоу (Space)",
             )
         };
         let total = self.files.len().max(1);
@@ -954,7 +1009,7 @@ impl ViewRsApp {
         let status_text = if self.slideshow_paused {
             format!(
                 "{cur} / {total} · {}",
-                locale.pick("已暂停", "已暫停", "Paused", "一時停止")
+                locale.pick("已暂停", "已暫停", "Paused", "一時停止", "Пауза")
             )
         } else {
             format!("{cur} / {total} · {secs}s")
@@ -1006,7 +1061,13 @@ impl ViewRsApp {
                 hud_btn(
                     "slideshow-prev-btn",
                     "icons/chevron-left.svg",
-                    locale.pick("上一张（←）", "上一張（←）", "Previous (←)", "前の画像 (←)"),
+                    locale.pick(
+                        "上一张（←）",
+                        "上一張（←）",
+                        "Previous (←)",
+                        "前の画像 (←)",
+                        "Предыдущее (←)",
+                    ),
                     false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1028,7 +1089,13 @@ impl ViewRsApp {
                 hud_btn(
                     "slideshow-next-btn",
                     "icons/chevron-right.svg",
-                    locale.pick("下一张（→）", "下一張（→）", "Next (→)", "次の画像 (→)"),
+                    locale.pick(
+                        "下一张（→）",
+                        "下一張（→）",
+                        "Next (→)",
+                        "次の画像 (→)",
+                        "Следующее (→)",
+                    ),
                     false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1054,6 +1121,7 @@ impl ViewRsApp {
                         "退出投影片（Esc / F5）",
                         "Exit Slideshow (Esc / F5)",
                         "スライドショー終了 (Esc / F5)",
+                        "Выйти из слайд-шоу (Esc / F5)",
                     ),
                     false,
                 )
@@ -1096,12 +1164,12 @@ impl ViewRsApp {
             if tools_at_bottom {
                 format!(
                     "{} · {current}/{total}",
-                    locale.pick("播放", "播放", "Playing", "再生中")
+                    locale.pick("播放", "播放", "Playing", "再生中", "Воспроизведение")
                 )
             } else {
                 format!(
                     "{} · {current} / {total}",
-                    locale.pick("幻灯片", "投影片", "Slideshow", "スライド")
+                    locale.pick("幻灯片", "投影片", "Slideshow", "スライド", "Слайд-шоу")
                 )
             }
         } else {
@@ -1126,6 +1194,7 @@ impl ViewRsApp {
                             "縮圖（G）",
                             "Filmstrip (G)",
                             "サムネイル (G)",
+                            "Лента миниатюр (G)",
                         ),
                         self.theme,
                     ))
@@ -1237,6 +1306,7 @@ impl ViewRsApp {
                     "暫停動圖（Space）",
                     "Pause Animation (Space)",
                     "アニメーション一時停止 (Space)",
+                    "Приостановить анимацию (Space)",
                 )
             } else {
                 locale.pick(
@@ -1244,6 +1314,7 @@ impl ViewRsApp {
                     "播放動圖（Space）",
                     "Play Animation (Space)",
                     "アニメーション再生 (Space)",
+                    "Воспроизвести анимацию (Space)",
                 )
             };
             left_group = left_group.child(
@@ -1343,6 +1414,7 @@ impl ViewRsApp {
                     "退出文字辨識（O）",
                     "Exit Live Text (O)",
                     "文字認識を終了 (O)",
+                    "Выйти из распознавания текста (O)",
                 )
             } else {
                 locale.pick(
@@ -1350,6 +1422,7 @@ impl ViewRsApp {
                     "辨識文字（O）",
                     "Recognize Text (O)",
                     "文字認識 (O)",
+                    "Распознать текст (O)",
                 )
             };
             let mut ocr_btn = div()
@@ -1395,7 +1468,13 @@ impl ViewRsApp {
                     div()
                         .id("zoom-out-btn")
                         .tooltip(build_tooltip(
-                            locale.pick("缩小（-）", "縮小（-）", "Zoom Out (-)", "縮小 (-)"),
+                            locale.pick(
+                                "缩小（-）",
+                                "縮小（-）",
+                                "Zoom Out (-)",
+                                "縮小 (-)",
+                                "Уменьшить (-)",
+                            ),
                             self.theme,
                         ))
                         .w(px(28.0))
@@ -1429,6 +1508,7 @@ impl ViewRsApp {
                             "切換檢視：適應 / 1:1 / 貼圖（1 / 2 / 3）",
                             "Cycle View: Fit / 1:1 / Frameless (1 / 2 / 3)",
                             "表示切替：フィット / 1:1 / 枠なし (1 / 2 / 3)",
+                            "Сменить вид: по окну / 1:1 / без рамки (1 / 2 / 3)",
                         ),
                         self.theme,
                     ))
@@ -1455,7 +1535,13 @@ impl ViewRsApp {
                     div()
                         .id("zoom-in-btn")
                         .tooltip(build_tooltip(
-                            locale.pick("放大（+）", "放大（+）", "Zoom In (+)", "拡大 (+)"),
+                            locale.pick(
+                                "放大（+）",
+                                "放大（+）",
+                                "Zoom In (+)",
+                                "拡大 (+)",
+                                "Увеличить (+)",
+                            ),
                             self.theme,
                         ))
                         .w(px(28.0))
@@ -1793,6 +1879,7 @@ impl ViewRsApp {
                         "圖片資訊",
                         "Image Info",
                         "画像情報",
+                        "Свойства изображения",
                     )))
                     .child(
                         div()
@@ -1818,22 +1905,22 @@ impl ViewRsApp {
                     ),
             )
             .child(info_row(
-                locale.pick("文件名", "檔案名稱", "File", "ファイル名"),
+                locale.pick("文件名", "檔案名稱", "File", "ファイル名", "Файл"),
                 localize_metadata_value(&meta.file_name, locale),
                 palette,
             ))
             .child(info_row(
-                locale.pick("尺寸", "尺寸", "Dimensions", "サイズ"),
+                locale.pick("尺寸", "尺寸", "Dimensions", "サイズ", "Размеры"),
                 &format!("{} × {} px", meta.width, meta.height),
                 palette,
             ))
             .child(info_row(
-                locale.pick("体积", "大小", "Size", "容量"),
+                locale.pick("体积", "大小", "Size", "容量", "Размер"),
                 localize_metadata_value(&meta.file_size, locale),
                 palette,
             ))
             .child(info_row(
-                locale.pick("格式", "格式", "Format", "形式"),
+                locale.pick("格式", "格式", "Format", "形式", "Формат"),
                 &meta.format_label,
                 palette,
             ));
@@ -1846,9 +1933,21 @@ impl ViewRsApp {
                 Locale::ZhTw => format!("{} 幀", image.frame_count()),
                 Locale::EnUs => format!("{} frames", image.frame_count()),
                 Locale::JaJp => format!("{} フレーム", image.frame_count()),
+                Locale::RuRu => {
+                    let n = image.frame_count();
+                    let suffix = match n % 100 {
+                        11..=14 => "кадров",
+                        _ => match n % 10 {
+                            1 => "кадр",
+                            2..=4 => "кадра",
+                            _ => "кадров",
+                        },
+                    };
+                    format!("{n} {suffix}")
+                }
             };
             panel = panel.child(info_row(
-                locale.pick("帧数", "幀數", "Frames", "フレーム数"),
+                locale.pick("帧数", "幀數", "Frames", "フレーム数", "Кадров"),
                 &frames_val,
                 palette,
             ));
@@ -1856,28 +1955,28 @@ impl ViewRsApp {
 
         if let Some(ref camera) = meta.camera {
             panel = panel.child(info_row(
-                locale.pick("相机", "相機", "Camera", "カメラ"),
+                locale.pick("相机", "相機", "Camera", "カメラ", "Камера"),
                 camera,
                 palette,
             ));
         }
         if let Some(ref lens) = meta.lens {
             panel = panel.child(info_row(
-                locale.pick("镜头", "鏡頭", "Lens", "レンズ"),
+                locale.pick("镜头", "鏡頭", "Lens", "レンズ", "Объектив"),
                 lens,
                 palette,
             ));
         }
         if let Some(ref aperture) = meta.aperture {
             panel = panel.child(info_row(
-                locale.pick("光圈", "光圈", "Aperture", "絞り"),
+                locale.pick("光圈", "光圈", "Aperture", "絞り", "Диафрагма"),
                 aperture,
                 palette,
             ));
         }
         if let Some(ref shutter) = meta.shutter_speed {
             panel = panel.child(info_row(
-                locale.pick("快门", "快門", "Shutter", "シャッター"),
+                locale.pick("快门", "快門", "Shutter", "シャッター", "Выдержка"),
                 shutter,
                 palette,
             ));
@@ -1887,21 +1986,21 @@ impl ViewRsApp {
         }
         if let Some(ref taken_at) = meta.taken_at {
             panel = panel.child(info_row(
-                locale.pick("拍摄时间", "拍攝時間", "Taken", "撮影日時"),
+                locale.pick("拍摄时间", "拍攝時間", "Taken", "撮影日時", "Снято"),
                 taken_at,
                 palette,
             ));
         }
         if let Some(ref orientation) = meta.orientation {
             panel = panel.child(info_row(
-                locale.pick("方向", "方向", "Orientation", "向き"),
+                locale.pick("方向", "方向", "Orientation", "向き", "Ориентация"),
                 localize_metadata_value(orientation, locale),
                 palette,
             ));
         }
         if let Some(ref software) = meta.software {
             panel = panel.child(info_row(
-                locale.pick("软件", "軟體", "Software", "ソフトウェア"),
+                locale.pick("软件", "軟體", "Software", "ソフトウェア", "ПО"),
                 software,
                 palette,
             ));
@@ -1917,15 +2016,16 @@ impl ViewRsApp {
                     "GPS 位置",
                     "GPS Location",
                     "GPS 位置情報",
+                    "Местоположение GPS",
                 )))
                 .child(info_row(
-                    locale.pick("坐标", "座標", "Coords", "座標"),
+                    locale.pick("坐标", "座標", "Coords", "座標", "Координаты"),
                     &coords,
                     palette,
                 ));
             if let Some(alt) = gps.altitude_m {
                 panel = panel.child(info_row(
-                    locale.pick("海拔", "海拔", "Altitude", "標高"),
+                    locale.pick("海拔", "海拔", "Altitude", "標高", "Высота"),
                     &format!("{alt:.1} m"),
                     palette,
                 ));
@@ -1953,6 +2053,7 @@ impl ViewRsApp {
                                         "已在瀏覽器開啟地圖",
                                         "Opened map in browser",
                                         "ブラウザで地図を開きました",
+                                        "Карта открыта в браузере",
                                     ),
                                     false,
                                     cx,
@@ -1966,6 +2067,7 @@ impl ViewRsApp {
                         "在地圖中開啟 ↗",
                         "Open in Maps ↗",
                         "地図で開く ↗",
+                        "Открыть в картах ↗",
                     )),
             );
         }
@@ -1984,6 +2086,7 @@ impl ViewRsApp {
                             "AI 生成資訊",
                             "AI Generation",
                             "AI 生成情報",
+                            "AI-генерация",
                         )))
                         .child(
                             div()
@@ -2008,14 +2111,15 @@ impl ViewRsApp {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(
-                                    div().text_color(rgb(palette.text_muted)).child(locale.pick(
+                                .child(div().text_color(rgb(palette.text_muted)).child(
+                                    locale.pick(
                                         "提示词",
                                         "提示詞",
                                         "Prompt",
                                         "プロンプト",
-                                    )),
-                                )
+                                        "Промпт",
+                                    ),
+                                ))
                                 .child(
                                     div()
                                         .id("copy-ai-prompt-btn")
@@ -2038,6 +2142,7 @@ impl ViewRsApp {
                                                         "已複製提示詞",
                                                         "Prompt copied",
                                                         "プロンプトをコピーしました",
+                                                        "Промпт скопирован",
                                                     ),
                                                     false,
                                                     cx,
@@ -2052,12 +2157,21 @@ impl ViewRsApp {
                                                         Locale::JaJp => {
                                                             format!("コピー失敗：{err}")
                                                         }
+                                                        Locale::RuRu => {
+                                                            format!("Не удалось скопировать: {err}")
+                                                        }
                                                     };
                                                     this.show_toast(msg, true, cx);
                                                 }
                                             }
                                         }))
-                                        .child(locale.pick("复制", "複製", "Copy", "コピー")),
+                                        .child(locale.pick(
+                                            "复制",
+                                            "複製",
+                                            "Copy",
+                                            "コピー",
+                                            "Копировать",
+                                        )),
                                 ),
                         )
                         .child(
@@ -2084,6 +2198,7 @@ impl ViewRsApp {
                             "反向提示詞",
                             "Negative Prompt",
                             "ネガティブプロンプト",
+                            "Негативный промпт",
                         )))
                         .child(
                             div()
@@ -2109,6 +2224,7 @@ impl ViewRsApp {
                                 "參數",
                                 "Parameters",
                                 "パラメータ",
+                                "Параметры",
                             )))
                             .child(div().text_color(rgb(palette.text_primary)).child(
                                 truncate_chars(localize_metadata_value(params, locale), 260),

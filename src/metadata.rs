@@ -967,59 +967,85 @@ pub fn orientation_label(code: u16) -> &'static str {
 #[must_use]
 pub fn localize_metadata_value(raw: &str, locale: Locale) -> &str {
     match raw {
-        "未命名" => locale.pick("未命名", "未命名", "Untitled", "無題"),
-        "未知" => locale.pick("未知", "未知", "Unknown", "不明"),
-        "AI 生成" => locale.pick("AI 生成", "AI 生成", "AI Generated", "AI 生成"),
+        "未命名" => locale.pick("未命名", "未命名", "Untitled", "無題", "Без названия"),
+        "未知" => locale.pick("未知", "未知", "Unknown", "不明", "Неизвестно"),
+        "AI 生成" => locale.pick(
+            "AI 生成",
+            "AI 生成",
+            "AI Generated",
+            "AI 生成",
+            "AI-генерация",
+        ),
         "包含 Workflow 节点图" => locale.pick(
             "包含 Workflow 节点图",
             "包含 Workflow 節點圖",
             "Contains Workflow graph",
             "Workflow グラフを含む",
+            "Содержит граф Workflow",
         ),
-        "正常 (1)" => locale.pick("正常 (1)", "正常 (1)", "Normal (1)", "標準 (1)"),
+        "正常 (1)" => locale.pick(
+            "正常 (1)",
+            "正常 (1)",
+            "Normal (1)",
+            "標準 (1)",
+            "Обычное (1)",
+        ),
         "水平镜像 (2)" => locale.pick(
             "水平镜像 (2)",
             "水平鏡像 (2)",
             "Flip Horizontal (2)",
             "左右反転 (2)",
+            "Отразить по горизонтали (2)",
         ),
         "旋转 180° (3)" => locale.pick(
             "旋转 180° (3)",
             "旋轉 180° (3)",
             "Rotate 180° (3)",
             "180° 回転 (3)",
+            "Поворот на 180° (3)",
         ),
         "垂直镜像 (4)" => locale.pick(
             "垂直镜像 (4)",
             "垂直鏡像 (4)",
             "Flip Vertical (4)",
             "上下反転 (4)",
+            "Отразить по вертикали (4)",
         ),
         "镜像并顺时针 90° (5)" => locale.pick(
             "镜像并顺时针 90° (5)",
             "鏡像並順時針 90° (5)",
             "Transpose (5)",
             "反転 + 右 90° (5)",
+            "Транспонирование (5)",
         ),
         "顺时针 90° (6)" => locale.pick(
             "顺时针 90° (6)",
             "順時針 90° (6)",
             "Rotate 90° CW (6)",
             "右 90° 回転 (6)",
+            "Поворот на 90° по часовой (6)",
         ),
         "镜像并逆时针 90° (7)" => locale.pick(
             "镜像并逆时针 90° (7)",
             "鏡像並逆時針 90° (7)",
             "Transverse (7)",
             "反転 + 左 90° (7)",
+            "Трансверсия (7)",
         ),
         "逆时针 90° (8)" => locale.pick(
             "逆时针 90° (8)",
             "逆時針 90° (8)",
             "Rotate 90° CCW (8)",
             "左 90° 回転 (8)",
+            "Поворот на 90° против часовой (8)",
         ),
-        "未知方向" => locale.pick("未知方向", "未知方向", "Unknown", "不明な向き"),
+        "未知方向" => locale.pick(
+            "未知方向",
+            "未知方向",
+            "Unknown",
+            "不明な向き",
+            "Неизвестная ориентация",
+        ),
         other => other,
     }
 }
@@ -1267,9 +1293,21 @@ mod tests {
     #[test]
     fn localizes_metadata_placeholders_orientations_and_ai_labels() {
         let cases = [
-            ("未命名", ["未命名", "未命名", "Untitled", "無題"]),
-            ("未知", ["未知", "未知", "Unknown", "不明"]),
-            ("AI 生成", ["AI 生成", "AI 生成", "AI Generated", "AI 生成"]),
+            (
+                "未命名",
+                ["未命名", "未命名", "Untitled", "無題", "Без названия"],
+            ),
+            ("未知", ["未知", "未知", "Unknown", "不明", "Неизвестно"]),
+            (
+                "AI 生成",
+                [
+                    "AI 生成",
+                    "AI 生成",
+                    "AI Generated",
+                    "AI 生成",
+                    "AI-генерация",
+                ],
+            ),
             (
                 "包含 Workflow 节点图",
                 [
@@ -1277,11 +1315,18 @@ mod tests {
                     "包含 Workflow 節點圖",
                     "Contains Workflow graph",
                     "Workflow グラフを含む",
+                    "Содержит граф Workflow",
                 ],
             ),
             (
                 "正常 (1)",
-                ["正常 (1)", "正常 (1)", "Normal (1)", "標準 (1)"],
+                [
+                    "正常 (1)",
+                    "正常 (1)",
+                    "Normal (1)",
+                    "標準 (1)",
+                    "Обычное (1)",
+                ],
             ),
             (
                 "水平镜像 (2)",
@@ -1290,6 +1335,7 @@ mod tests {
                     "水平鏡像 (2)",
                     "Flip Horizontal (2)",
                     "左右反転 (2)",
+                    "Отразить по горизонтали (2)",
                 ],
             ),
             (
@@ -1299,6 +1345,7 @@ mod tests {
                     "旋轉 180° (3)",
                     "Rotate 180° (3)",
                     "180° 回転 (3)",
+                    "Поворот на 180° (3)",
                 ],
             ),
             (
@@ -1308,6 +1355,7 @@ mod tests {
                     "垂直鏡像 (4)",
                     "Flip Vertical (4)",
                     "上下反転 (4)",
+                    "Отразить по вертикали (4)",
                 ],
             ),
             (
@@ -1317,6 +1365,7 @@ mod tests {
                     "鏡像並順時針 90° (5)",
                     "Transpose (5)",
                     "反転 + 右 90° (5)",
+                    "Транспонирование (5)",
                 ],
             ),
             (
@@ -1326,6 +1375,7 @@ mod tests {
                     "順時針 90° (6)",
                     "Rotate 90° CW (6)",
                     "右 90° 回転 (6)",
+                    "Поворот на 90° по часовой (6)",
                 ],
             ),
             (
@@ -1335,6 +1385,7 @@ mod tests {
                     "鏡像並逆時針 90° (7)",
                     "Transverse (7)",
                     "反転 + 左 90° (7)",
+                    "Трансверсия (7)",
                 ],
             ),
             (
@@ -1344,14 +1395,27 @@ mod tests {
                     "逆時針 90° (8)",
                     "Rotate 90° CCW (8)",
                     "左 90° 回転 (8)",
+                    "Поворот на 90° против часовой (8)",
                 ],
             ),
             (
                 "未知方向",
-                ["未知方向", "未知方向", "Unknown", "不明な向き"],
+                [
+                    "未知方向",
+                    "未知方向",
+                    "Unknown",
+                    "不明な向き",
+                    "Неизвестная ориентация",
+                ],
             ),
         ];
-        let locales = [Locale::ZhCn, Locale::ZhTw, Locale::EnUs, Locale::JaJp];
+        let locales = [
+            Locale::ZhCn,
+            Locale::ZhTw,
+            Locale::EnUs,
+            Locale::JaJp,
+            Locale::RuRu,
+        ];
         for (raw, expected) in cases {
             for (idx, locale) in locales.into_iter().enumerate() {
                 assert_eq!(localize_metadata_value(raw, locale), expected[idx]);

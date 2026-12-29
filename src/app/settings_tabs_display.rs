@@ -96,9 +96,13 @@ impl ViewRsApp {
         for (i, &secs) in TOOLBAR_HIDE_OPTIONS.iter().enumerate() {
             let selected = self.settings.toolbar_hide_secs == secs;
             let label = if secs == TOOLBAR_HIDE_OFF {
-                locale.pick("隐藏", "隱藏", "Hide", "非表示").to_owned()
+                locale
+                    .pick("隐藏", "隱藏", "Hide", "非表示", "Скрыть")
+                    .to_owned()
             } else if secs == 0 {
-                locale.pick("常驻", "常駐", "Always", "常時").to_owned()
+                locale
+                    .pick("常驻", "常駐", "Always", "常時", "Всегда")
+                    .to_owned()
             } else {
                 locale.secs_label(secs)
             };
@@ -147,6 +151,7 @@ impl ViewRsApp {
                                     "工具列已隱藏 · 移至頂部邊緣喚出，按 Esc 恢復",
                                     "Toolbar hidden · Hover top edge to peek, Esc to restore",
                                     "ツールバー非表示 · 上端ホバーで表示、Esc で復元",
+                                    "Панель скрыта · Наведите на верхний край, Esc — вернуть",
                                 ),
                                 true,
                                 cx,
@@ -175,9 +180,13 @@ impl ViewRsApp {
         for (i, &secs) in NAV_BUTTONS_HIDE_OPTIONS.iter().enumerate() {
             let selected = self.settings.nav_buttons_hide_secs == secs;
             let label = if secs == NAV_BUTTONS_OFF {
-                locale.pick("隐藏", "隱藏", "Hide", "非表示").to_owned()
+                locale
+                    .pick("隐藏", "隱藏", "Hide", "非表示", "Скрыть")
+                    .to_owned()
             } else if secs == 0 {
-                locale.pick("常驻", "常駐", "Always", "常時").to_owned()
+                locale
+                    .pick("常驻", "常駐", "Always", "常時", "Всегда")
+                    .to_owned()
             } else {
                 locale.secs_label(secs)
             };
@@ -235,7 +244,7 @@ impl ViewRsApp {
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(palette.text_muted))
-                        .child(locale.pick("外观", "外觀", "Appearance", "外観")),
+                        .child(locale.pick("外观", "外觀", "Appearance", "外観", "Внешний вид")),
                 )
                 .child(
                     div()
@@ -273,9 +282,9 @@ impl ViewRsApp {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(palette.text_primary))
-                                                .child(
-                                                    locale.pick("语言", "語言", "Language", "言語"),
-                                                ),
+                                                .child(locale.pick(
+                                                    "语言", "語言", "Language", "言語", "Язык",
+                                                )),
                                         ),
                                 )
                                 .child(lang_chips),
@@ -310,6 +319,7 @@ impl ViewRsApp {
                                                     "主題",
                                                     "Theme",
                                                     "テーマ",
+                                                    "Тема",
                                                 )),
                                         )
                                         .child(
@@ -364,6 +374,7 @@ impl ViewRsApp {
                                                     "深色",
                                                     "Dark",
                                                     "ダーク",
+                                                    "Тёмная",
                                                 )),
                                         )
                                         .child(
@@ -402,6 +413,7 @@ impl ViewRsApp {
                                                     "淺色",
                                                     "Light",
                                                     "ライト",
+                                                    "Светлая",
                                                 )),
                                         ),
                                 ),
@@ -436,6 +448,7 @@ impl ViewRsApp {
                                                     "透明底紋",
                                                     "Transparency Grid",
                                                     "透明グリッド",
+                                                    "Сетка прозрачности",
                                                 )),
                                         ),
                                 )
@@ -479,6 +492,7 @@ impl ViewRsApp {
                                                     "縮圖",
                                                     "Filmstrip",
                                                     "サムネイル",
+                                                    "Миниатюры",
                                                 )),
                                         )
                                         .child(
@@ -533,6 +547,7 @@ impl ViewRsApp {
                                                     "縮圖數量",
                                                     "Filmstrip Count",
                                                     "サムネイル数",
+                                                    "Число миниатюр",
                                                 )),
                                         ),
                                 )
@@ -620,6 +635,7 @@ impl ViewRsApp {
                                                     "工具列位置",
                                                     "Toolbar Position",
                                                     "ツールバー位置",
+                                                    "Положение панели",
                                                 )),
                                         ),
                                 )
@@ -706,6 +722,7 @@ impl ViewRsApp {
                                                     "工具列顯示",
                                                     "Toolbar Visibility",
                                                     "ツールバー表示",
+                                                    "Видимость панели",
                                                 )),
                                         ),
                                 )
@@ -743,6 +760,7 @@ impl ViewRsApp {
                                                     "喚醒方式",
                                                     "Wake Trigger",
                                                     "再表示トリガー",
+                                                    "Способ вызова",
                                                 )),
                                         ),
                                 )
@@ -832,6 +850,7 @@ impl ViewRsApp {
                                                     "懸浮列不透明度",
                                                     "Overlay Bar Opacity",
                                                     "ツールバー不透明度",
+                                                    "Непрозрачность панели",
                                                 )),
                                         ),
                                 )
@@ -919,6 +938,7 @@ impl ViewRsApp {
                                                     "翻頁按鈕",
                                                     "Navigation Arrows",
                                                     "ページ送りボタン",
+                                                    "Кнопки навигации",
                                                 )),
                                         ),
                                 )
@@ -956,6 +976,7 @@ impl ViewRsApp {
                                                     "啟動視窗",
                                                     "Startup Window",
                                                     "起動ウィンドウ",
+                                                    "Окно при запуске",
                                                 )),
                                         ),
                                 )
@@ -1199,7 +1220,13 @@ impl ViewRsApp {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.text_muted))
-                            .child(locale.pick("幻灯片", "投影片", "Slideshow", "スライドショー")),
+                            .child(locale.pick(
+                                "幻灯片",
+                                "投影片",
+                                "Slideshow",
+                                "スライドショー",
+                                "Слайд-шоу",
+                            )),
                     )
                     .child(
                         div()
@@ -1238,6 +1265,7 @@ impl ViewRsApp {
                                                         "切換間隔",
                                                         "Interval",
                                                         "切替間隔",
+                                                        "Интервал",
                                                     )),
                                             )
                                             .child(
@@ -1279,6 +1307,7 @@ impl ViewRsApp {
                                                         "全螢幕放映",
                                                         "Fullscreen Slideshow",
                                                         "フルスクリーン再生",
+                                                        "Полноэкранное слайд-шоу",
                                                     )),
                                             ),
                                     )
@@ -1311,6 +1340,7 @@ impl ViewRsApp {
                                 "瀏覽與縮放",
                                 "Browsing & Zoom",
                                 "閲覧とズーム",
+                                "Просмотр и масштаб",
                             )),
                     )
                     .child(
@@ -1354,6 +1384,7 @@ impl ViewRsApp {
                                                         "排序方式",
                                                         "Sort Order",
                                                         "並び順",
+                                                        "Порядок сортировки",
                                                     )),
                                             ),
                                     )
@@ -1539,6 +1570,7 @@ impl ViewRsApp {
                                                         "循環瀏覽",
                                                         "Loop Navigation",
                                                         "ループ閲覧",
+                                                        "Циклический просмотр",
                                                     )),
                                             ),
                                     )
@@ -1583,6 +1615,7 @@ impl ViewRsApp {
                                                         "自由拖曳圖片",
                                                         "Free Image Drag",
                                                         "画像の自由ドラッグ",
+                                                        "Свободное перетаскивание",
                                                     )),
                                             ),
                                     )
@@ -1638,6 +1671,7 @@ impl ViewRsApp {
                                                         "滑鼠滾輪",
                                                         "Mouse Wheel",
                                                         "マウスホイール",
+                                                        "Колесо мыши",
                                                     )),
                                             ),
                                     )
@@ -1727,6 +1761,7 @@ impl ViewRsApp {
                                                         "滑鼠中鍵",
                                                         "Middle Click",
                                                         "マウス中クリック",
+                                                        "Средняя кнопка мыши",
                                                     )),
                                             ),
                                     )
@@ -1814,6 +1849,7 @@ impl ViewRsApp {
                                                         "按 Esc 關閉視窗",
                                                         "Press Esc to Close",
                                                         "Esc でウィンドウを閉じる",
+                                                        "Закрытие по Esc",
                                                     )),
                                             ),
                                     )
@@ -1857,6 +1893,7 @@ impl ViewRsApp {
                                                         "縮放幅度",
                                                         "Zoom Step",
                                                         "ズーム刻み",
+                                                        "Шаг масштаба",
                                                     )),
                                             ),
                                     )
@@ -1892,6 +1929,7 @@ impl ViewRsApp {
                                                         "切換動畫",
                                                         "Transition",
                                                         "切替アニメ",
+                                                        "Анимация перехода",
                                                     )),
                                             ),
                                     )
@@ -1910,7 +1948,13 @@ impl ViewRsApp {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.text_muted))
-                            .child(locale.pick("动图", "動圖", "Animation", "アニメーション")),
+                            .child(locale.pick(
+                                "动图",
+                                "動圖",
+                                "Animation",
+                                "アニメーション",
+                                "Анимация",
+                            )),
                     )
                     .child(
                         div()
@@ -1949,6 +1993,7 @@ impl ViewRsApp {
                                                         "自動播放",
                                                         "Auto-Play",
                                                         "自動再生",
+                                                        "Автовоспроизведение",
                                                     )),
                                             ),
                                     )
@@ -1976,7 +2021,7 @@ impl ViewRsApp {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.text_muted))
-                            .child(locale.pick("编辑", "編輯", "Editor", "編集")),
+                            .child(locale.pick("编辑", "編輯", "Editor", "編集", "Редактор")),
                     )
                     .child(
                         div()
@@ -2015,6 +2060,7 @@ impl ViewRsApp {
                                                         "直接覆蓋原圖",
                                                         "Overwrite Original",
                                                         "元画像を上書き保存",
+                                                        "Перезапись оригинала",
                                                     )),
                                             ),
                                     )

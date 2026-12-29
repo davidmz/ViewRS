@@ -21,21 +21,23 @@ use crate::settings;
 #[must_use]
 pub fn localize_handler_name(raw: &str, locale: Locale) -> &str {
     match raw {
-        "照片" => locale.pick("照片", "相片", "Photos", "フォト"),
-        "画图" => locale.pick("画图", "小畫家", "Paint", "ペイント"),
-        "未设置" => locale.pick("未设置", "未設定", "Not set", "未設定"),
-        "未检测" => locale.pick("未检测", "未偵測", "Not checked", "未確認"),
+        "照片" => locale.pick("照片", "相片", "Photos", "フォト", "Фото"),
+        "画图" => locale.pick("画图", "小畫家", "Paint", "ペイント", "Paint"),
+        "未设置" => locale.pick("未设置", "未設定", "Not set", "未設定", "Не задано"),
+        "未检测" => locale.pick("未检测", "未偵測", "Not checked", "未確認", "Не проверено"),
         "Windows 应用" => locale.pick(
             "Windows 应用",
             "Windows 應用程式",
             "Windows app",
             "Windows アプリ",
+            "Приложение Windows",
         ),
         "请在访达设置" => locale.pick(
             "请在访达设置",
             "請在 Finder 中設定",
             "Set in Finder",
             "Finder で設定",
+            "Настроить в Finder",
         ),
         other => other,
     }
@@ -1048,10 +1050,16 @@ mod tests {
     #[test]
     fn localizes_builtin_handler_names_and_preserves_custom_apps() {
         let cases = [
-            ("照片", ["照片", "相片", "Photos", "フォト"]),
-            ("画图", ["画图", "小畫家", "Paint", "ペイント"]),
-            ("未设置", ["未设置", "未設定", "Not set", "未設定"]),
-            ("未检测", ["未检测", "未偵測", "Not checked", "未確認"]),
+            ("照片", ["照片", "相片", "Photos", "フォト", "Фото"]),
+            ("画图", ["画图", "小畫家", "Paint", "ペイント", "Paint"]),
+            (
+                "未设置",
+                ["未设置", "未設定", "Not set", "未設定", "Не задано"],
+            ),
+            (
+                "未检测",
+                ["未检测", "未偵測", "Not checked", "未確認", "Не проверено"],
+            ),
             (
                 "Windows 应用",
                 [
@@ -1059,6 +1067,7 @@ mod tests {
                     "Windows 應用程式",
                     "Windows app",
                     "Windows アプリ",
+                    "Приложение Windows",
                 ],
             ),
             (
@@ -1068,10 +1077,17 @@ mod tests {
                     "請在 Finder 中設定",
                     "Set in Finder",
                     "Finder で設定",
+                    "Настроить в Finder",
                 ],
             ),
         ];
-        let locales = [Locale::ZhCn, Locale::ZhTw, Locale::EnUs, Locale::JaJp];
+        let locales = [
+            Locale::ZhCn,
+            Locale::ZhTw,
+            Locale::EnUs,
+            Locale::JaJp,
+            Locale::RuRu,
+        ];
         for (raw, expected) in cases {
             for (idx, locale) in locales.into_iter().enumerate() {
                 assert_eq!(localize_handler_name(raw, locale), expected[idx]);

@@ -106,6 +106,9 @@ impl ViewRsApp {
                             Locale::JaJp => {
                                 format!("最新バージョンです（v{}）", updater::CURRENT_VERSION)
                             }
+                            Locale::RuRu => {
+                                format!("Актуальная версия (v{})", updater::CURRENT_VERSION)
+                            }
                         };
                         app.show_toast(msg, false, cx);
                     }
@@ -133,6 +136,7 @@ impl ViewRsApp {
                     "已在瀏覽器開啟下載頁",
                     "Opened release page in browser",
                     "ブラウザでダウンロードページを開きました",
+                    "Страница загрузки открыта в браузере",
                 ),
                 false,
                 cx,
@@ -257,6 +261,7 @@ impl ViewRsApp {
                 "已恢復預設設定",
                 "Settings reset to defaults",
                 "デフォルト設定に戻しました",
+                "Настройки сброшены по умолчанию",
             ),
             false,
             cx,
@@ -571,6 +576,10 @@ impl ViewRsApp {
                                         report.unregistered_count
                                     )
                                 }
+                                Locale::RuRu => format!(
+                                    "Снято ассоциаций форматов: {}",
+                                    report.unregistered_count
+                                ),
                             }
                         } else if report.needs_os_confirm_count > 0 {
                             #[cfg(target_os = "windows")]
@@ -593,6 +602,10 @@ impl ViewRsApp {
                                     ),
                                     Locale::JaJp => format!(
                                         "システム設定を開きました。{} 件を確認後「更新」を押してください",
+                                        report.needs_os_confirm_count
+                                    ),
+                                    Locale::RuRu => format!(
+                                        "Открыты системные настройки: подтвердите {} и нажмите «Обновить»",
                                         report.needs_os_confirm_count
                                     ),
                                 }
@@ -618,6 +631,11 @@ impl ViewRsApp {
                                         report.immediate_default_count,
                                         report.needs_os_confirm_count
                                     ),
+                                    Locale::RuRu => format!(
+                                        "Применено {}, ещё {} нужно подтвердить в системных настройках",
+                                        report.immediate_default_count,
+                                        report.needs_os_confirm_count
+                                    ),
                                 }
                             }
                         } else {
@@ -637,6 +655,12 @@ impl ViewRsApp {
                                 Locale::JaJp => {
                                     format!(
                                         "{} 件を既定のアプリに設定しました",
+                                        report.immediate_default_count
+                                    )
+                                }
+                                Locale::RuRu => {
+                                    format!(
+                                        "Назначено по умолчанию: {}",
                                         report.immediate_default_count
                                     )
                                 }
@@ -687,21 +711,41 @@ impl ViewRsApp {
         let compact = self.viewport_size.0 > 0.0 && self.viewport_size.0 < 760.0;
 
         let tab_label = |tab: SettingsTab| match tab {
-            SettingsTab::Appearance => {
-                locale.pick("外观与显示", "外觀與顯示", "Appearance", "外観と表示")
-            }
-            SettingsTab::Browsing => {
-                locale.pick("浏览与播放", "瀏覽與播放", "Browsing", "閲覧と再生")
-            }
-            SettingsTab::Associations => {
-                locale.pick("默认应用", "預設應用程式", "Default Apps", "既定のアプリ")
-            }
-            SettingsTab::Shortcuts => {
-                locale.pick("快捷键", "快速鍵", "Shortcuts", "ショートカット")
-            }
-            SettingsTab::About => {
-                locale.pick("关于与更新", "關於與更新", "About", "バージョン情報")
-            }
+            SettingsTab::Appearance => locale.pick(
+                "外观与显示",
+                "外觀與顯示",
+                "Appearance",
+                "外観と表示",
+                "Внешний вид",
+            ),
+            SettingsTab::Browsing => locale.pick(
+                "浏览与播放",
+                "瀏覽與播放",
+                "Browsing",
+                "閲覧と再生",
+                "Просмотр",
+            ),
+            SettingsTab::Associations => locale.pick(
+                "默认应用",
+                "預設應用程式",
+                "Default Apps",
+                "既定のアプリ",
+                "Приложения по умолчанию",
+            ),
+            SettingsTab::Shortcuts => locale.pick(
+                "快捷键",
+                "快速鍵",
+                "Shortcuts",
+                "ショートカット",
+                "Горячие клавиши",
+            ),
+            SettingsTab::About => locale.pick(
+                "关于与更新",
+                "關於與更新",
+                "About",
+                "バージョン情報",
+                "О программе",
+            ),
         };
 
         let nav_item = |id: &'static str,
@@ -809,7 +853,7 @@ impl ViewRsApp {
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text_primary))
-                        .child(locale.pick("设置", "設定", "Settings", "設定")),
+                        .child(locale.pick("设置", "設定", "Settings", "設定", "Настройки")),
                 )
         };
 
@@ -1071,6 +1115,9 @@ impl ViewRsApp {
                                 Locale::JaJp => {
                                     format!("v{} に更新されました", updater::CURRENT_VERSION)
                                 }
+                                Locale::RuRu => {
+                                    format!("Обновлено до v{}", updater::CURRENT_VERSION)
+                                }
                             }),
                     )
                     .child(
@@ -1117,7 +1164,7 @@ impl ViewRsApp {
                             this.show_whats_new = false;
                             cx.notify();
                         }))
-                        .child(locale.pick("知道了", "知道了", "Got it", "閉じる")),
+                        .child(locale.pick("知道了", "知道了", "Got it", "閉じる", "Понятно")),
                 ),
             );
 
