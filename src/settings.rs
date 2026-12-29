@@ -461,6 +461,8 @@ pub struct AppSettings {
     pub toolbar_hide_secs: u64,
     /// 工具栏自动隐藏后的唤醒方式（仅鼠标 / 鼠标或键盘）。
     pub toolbar_wake_mode: ToolbarWakeMode,
+    /// 悬浮/自动隐藏模式下顶/底工具栏背景不透明度百分比（30–100，默认 80）。
+    pub toolbar_overlay_opacity: u8,
     /// 裁剪/编辑点击「保存」时是否直接覆盖原图（默认 `false`，在原路径另存副本）。
     pub editor_overwrite_original: bool,
     /// 左右切换按钮鼠标静置自动隐藏的秒数（`0` 表示常驻，`NAV_BUTTONS_OFF` 表示不显示）。
@@ -502,6 +504,7 @@ impl Default for AppSettings {
             anim_auto_play: true,
             toolbar_hide_secs: 0,
             toolbar_wake_mode: ToolbarWakeMode::MouseAndKeyboard,
+            toolbar_overlay_opacity: 80,
             editor_overwrite_original: false,
             nav_buttons_hide_secs: 3,
             transition_mode: TransitionMode::Fade,
@@ -544,6 +547,13 @@ impl AppSettings {
         } else {
             Some(Duration::from_secs(self.toolbar_hide_secs.clamp(1, 30)))
         }
+    }
+
+    /// 返回悬浮工具栏背景不透明度（0–255 字节）。
+    #[must_use]
+    pub fn toolbar_overlay_alpha(&self) -> u32 {
+        let pct = u32::from(self.toolbar_overlay_opacity.clamp(30, 100));
+        (pct * 255 + 50) / 100
     }
 
     /// 返回左右切换按钮是否已设为完全不显示。
@@ -594,6 +604,7 @@ impl AppSettings {
              anim_auto_play={}\n\
              toolbar_hide_secs={}\n\
              toolbar_wake_mode={}\n\
+             toolbar_overlay_opacity={}\n\
              editor_overwrite_original={}\n\
              nav_buttons_hide_secs={}\n\
              transition_mode={}\n\
@@ -619,6 +630,7 @@ impl AppSettings {
             self.anim_auto_play,
             toolbar_hide,
             self.toolbar_wake_mode.as_key(),
+            self.toolbar_overlay_opacity,
             self.editor_overwrite_original,
             nav_hide,
             self.transition_mode.as_key(),
@@ -735,6 +747,11 @@ impl AppSettings {
                 "toolbar_wake_mode" => {
                     if let Some(m) = ToolbarWakeMode::from_key(val) {
                         s.toolbar_wake_mode = m;
+                    }
+                }
+                "toolbar_overlay_opacity" => {
+                    if let Ok(n) = val.parse::<u8>() {
+                        s.toolbar_overlay_opacity = n.clamp(30, 100);
                     }
                 }
                 "fullscreen_hide_all" => {
@@ -1001,6 +1018,7 @@ mod tests {
             anim_auto_play: false,
             toolbar_hide_secs: 3,
             toolbar_wake_mode: ToolbarWakeMode::MouseOnly,
+            toolbar_overlay_opacity: 65,
             editor_overwrite_original: true,
             nav_buttons_hide_secs: 5,
             transition_mode: TransitionMode::Slide,
@@ -1024,6 +1042,33 @@ mod tests {
         assert_eq!(parsed, custom);
         assert_eq!(parsed.toolbar_hide_timeout(), Some(Duration::from_secs(3)));
         assert!((parsed.wheel_zoom_factor() - 1.20).abs() < 1e-5);
+    }
+
+    #[test]
+    fn toolbar_overlay_opacity_clamps_and_converts_alpha() {
+        let defaults = AppSettings::default();
+        assert_eq!(defaults.toolbar_overlay_opacity, 80);
+        assert_eq!(defaults.toolbar_overlay_alpha(), 204);
+
+        let roundtrip = AppSettings::from_ini(&defaults.to_ini());
+        assert_eq!(roundtrip.toolbar_overlay_opacity, 80);
+
+        let low = AppSettings::from_ini("toolbar_overlay_opacity=0\n");
+        assert_eq!(low.toolbar_overlay_opacity, 30);
+        assert_eq!(low.toolbar_overlay_alpha(), 77);
+
+        let high = AppSettings::from_ini("toolbar_overlay_opacity=200\n");
+        assert_eq!(high.toolbar_overlay_opacity, 100);
+        assert_eq!(high.toolbar_overlay_alpha(), 255);
+
+        let invalid = AppSettings::from_ini("toolbar_overlay_opacity=abc\n");
+        assert_eq!(invalid.toolbar_overlay_opacity, 80);
+
+        let full = AppSettings {
+            toolbar_overlay_opacity: 100,
+            ..AppSettings::default()
+        };
+        assert_eq!(full.toolbar_overlay_alpha(), 255);
     }
 
     #[test]

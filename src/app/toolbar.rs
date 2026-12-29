@@ -29,6 +29,23 @@ impl ViewRsApp {
         (w > 0.0 && w < 500.0) || (h > 0.0 && h < 340.0)
     }
 
+    fn chrome_bar_colors(
+        &self,
+        palette: ThemePalette,
+        is_overlay: bool,
+    ) -> (gpui::Rgba, gpui::Rgba) {
+        if is_overlay && self.settings.toolbar_overlay_opacity < 100 {
+            let bg_alpha = self.settings.toolbar_overlay_alpha();
+            let border_alpha = (bg_alpha * 3) / 4;
+            (
+                gpui::rgba((palette.surface_bg << 8) | bg_alpha),
+                gpui::rgba((palette.border_color << 8) | border_alpha),
+            )
+        } else {
+            (rgb(palette.surface_bg), rgb(palette.border_color))
+        }
+    }
+
     pub(super) fn chrome_is_overlay(&self, is_fullscreen: bool) -> bool {
         is_fullscreen
             || self.frameless_fit_mode
@@ -743,6 +760,7 @@ impl ViewRsApp {
         } else {
             0.0
         };
+        let (bar_bg, bar_border) = self.chrome_bar_colors(palette, overlay_slide);
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut top_bar = div()
             .id("top-bar")
@@ -762,9 +780,9 @@ impl ViewRsApp {
             .flex()
             .items_center()
             .gap_2()
-            .bg(rgb(palette.surface_bg))
+            .bg(bar_bg)
             .border_b_1()
-            .border_color(rgb(palette.border_color))
+            .border_color(bar_border)
             .text_xs()
             .text_color(rgb(palette.text_primary));
 
@@ -1458,6 +1476,7 @@ impl ViewRsApp {
         } else {
             0.0
         };
+        let (bar_bg, bar_border) = self.chrome_bar_colors(palette, overlay_slide);
         div()
             .id("bottom-status-bar")
             .on_hover(cx.listener(|this, hovered, _, cx| {
@@ -1477,9 +1496,9 @@ impl ViewRsApp {
             .items_center()
             .justify_between()
             .gap_3()
-            .bg(rgb(palette.surface_bg))
+            .bg(bar_bg)
             .border_t_1()
-            .border_color(rgb(palette.border_color))
+            .border_color(bar_border)
             .text_xs()
             .text_color(rgb(palette.text_primary))
             .child(left_group)

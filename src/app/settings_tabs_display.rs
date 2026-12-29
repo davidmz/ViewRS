@@ -809,6 +809,95 @@ impl ViewRsApp {
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2p5()
+                                        .flex_shrink_0()
+                                        .child(
+                                            svg()
+                                                .path("icons/grid-2x2.svg")
+                                                .size(px(15.0))
+                                                .text_color(rgb(palette.text_muted)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(palette.text_primary))
+                                                .child(locale.pick(
+                                                    "悬浮栏不透明度",
+                                                    "懸浮列不透明度",
+                                                    "Overlay Bar Opacity",
+                                                    "ツールバー不透明度",
+                                                )),
+                                        ),
+                                )
+                                .child({
+                                    let mut opacity_chips = div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_1p5();
+                                    for (i, &pct) in [50u8, 65, 80, 90, 100].iter().enumerate() {
+                                        let selected = self.settings.toolbar_overlay_opacity == pct;
+                                        opacity_chips = opacity_chips.child(
+                                            div()
+                                                .id(("settings-toolbar-opacity", i))
+                                                .h(px(26.0))
+                                                .px_2p5()
+                                                .whitespace_nowrap()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(rgb(if selected {
+                                                    palette.active_bg
+                                                } else {
+                                                    palette.canvas_bg
+                                                }))
+                                                .border_1()
+                                                .border_color(rgb(if selected {
+                                                    palette.accent
+                                                } else {
+                                                    palette.border_color
+                                                }))
+                                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_xs()
+                                                .font_weight(if selected {
+                                                    FontWeight::MEDIUM
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(rgb(if selected {
+                                                    palette.accent
+                                                } else {
+                                                    palette.text_primary
+                                                }))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.settings.toolbar_overlay_opacity = pct;
+                                                    this.persist_settings();
+                                                    cx.notify();
+                                                }))
+                                                .child(format!("{pct}%")),
+                                        );
+                                    }
+                                    opacity_chips
+                                }),
+                        )
+                        .child(cell_divider())
+                        .child(
+                            div()
+                                .min_h(px(48.0))
+                                .py_2()
+                                .px_4()
+                                .flex()
+                                .items_center()
+                                .justify_between()
                                 .child(
                                     div()
                                         .flex()
