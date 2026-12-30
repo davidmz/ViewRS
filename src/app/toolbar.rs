@@ -19,7 +19,7 @@ use super::widgets::{
 };
 use crate::decoder::Rotation;
 use crate::i18n::Locale;
-use crate::metadata::{localize_metadata_value, open_map_url};
+use crate::metadata::{AiFieldKind, localize_metadata_value, open_map_url};
 use crate::settings::ToolbarPosition;
 use crate::viewer::{FitMode, ZOOM_STEP};
 
@@ -1852,6 +1852,26 @@ impl ViewRsApp {
         };
         let locale = self.locale();
 
+        let format_display = match meta.actual_format.as_deref() {
+            Some(actual)
+                if !actual.eq_ignore_ascii_case(&meta.format_label)
+                    && !(actual.eq_ignore_ascii_case("JPEG")
+                        && meta.format_label.eq_ignore_ascii_case("JPG"))
+                    && !(actual.eq_ignore_ascii_case("TIFF")
+                        && meta.format_label.eq_ignore_ascii_case("TIF")) =>
+            {
+                match locale {
+                    Locale::ZhCn => format!("{actual}（扩展名 {}）", meta.format_label),
+                    Locale::ZhTw => format!("{actual}（副檔名 {}）", meta.format_label),
+                    Locale::EnUs => format!("{actual} (ext: {})", meta.format_label),
+                    Locale::JaJp => format!("{actual}（拡張子 {}）", meta.format_label),
+                    Locale::RuRu => format!("{actual} (расширение {})", meta.format_label),
+                }
+            }
+            Some(actual) => actual.to_owned(),
+            None => meta.format_label.clone(),
+        };
+
         let mut panel = div()
             .id("info-overlay")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1926,9 +1946,31 @@ impl ViewRsApp {
             ))
             .child(info_row(
                 locale.pick("格式", "格式", "Format", "形式", "Формат"),
-                &meta.format_label,
+                &format_display,
                 palette,
             ));
+
+        if let Some(color_info) = &meta.color_info {
+            let color_display = match color_info.split_once(" · ") {
+                Some((model, rest)) => {
+                    format!("{} · {rest}", localize_metadata_value(model, locale))
+                }
+                None => localize_metadata_value(color_info, locale).to_owned(),
+            };
+            panel = panel.child(info_row(
+                locale.pick("色彩", "色彩", "Color", "カラー", "Цвет"),
+                &color_display,
+                palette,
+            ));
+        }
+
+        if let Some(ref modified_at) = meta.modified_at {
+            panel = panel.child(info_row(
+                locale.pick("修改时间", "修改時間", "Modified", "更新日時", "Изменено"),
+                modified_at,
+                palette,
+            ));
+        }
 
         if let Some(image) = self.current_image.as_ref()
             && image.is_animated()
@@ -1996,19 +2038,145 @@ impl ViewRsApp {
                 palette,
             ));
         }
-        if let Some(ref orientation) = meta.orientation {
-            panel = panel.child(info_row(
-                locale.pick("方向", "方向", "Orientation", "向き", "Ориентация"),
-                localize_metadata_value(orientation, locale),
-                palette,
-            ));
-        }
-        if let Some(ref software) = meta.software {
-            panel = panel.child(info_row(
-                locale.pick("软件", "軟體", "Software", "ソフトウェア", "ПО"),
-                software,
-                palette,
-            ));
+        let has_more_details = meta.color_space.is_some()
+            || meta.focal_length.is_some()
+            || meta.exposure_bias.is_some()
+            || meta.white_balance.is_some()
+            || meta.flash.is_some()
+            || meta.metering_mode.is_some()
+            || meta.dpi.is_some()
+            || meta.orientation.is_some()
+            || meta.software.is_some();
+
+        if has_more_details {
+            let toggle_label = if self.info_show_more {
+                locale.pick(
+                    "收起详情 ▴",
+                    "收合詳情 ▴",
+                    "Hide details ▴",
+                    "詳細を閉じる ▴",
+                    "Скрыть детали ▴",
+                )
+            } else {
+                locale.pick(
+                    "更多详情 ▾",
+                    "更多詳情 ▾",
+                    "More details ▾",
+                    "詳細を表示 ▾",
+                    "Подробнее ▾",
+                )
+            };
+            panel = panel.child(
+                div()
+                    .id("info-toggle-more")
+                    .mt_1()
+                    .py_0p5()
+                    .self_start()
+                    .text_color(rgb(palette.accent))
+                    .cursor_pointer()
+                    .hover(move |s| s.opacity(0.85))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.info_show_more = !this.info_show_more;
+                        cx.notify();
+                    }))
+                    .child(toggle_label),
+            );
+
+            if self.info_show_more {
+                if let Some(cs) = &meta.color_space {
+                    panel = panel.child(info_row(
+                        locale.pick(
+                            "色彩空间",
+                            "色彩空間",
+                            "Color Space",
+                            "色空間",
+                            "Цветовое пространство",
+                        ),
+                        localize_metadata_value(cs, locale),
+                        palette,
+                    ));
+                }
+                if let Some(fl) = &meta.focal_length {
+                    panel = panel.child(info_row(
+                        locale.pick(
+                            "焦距",
+                            "焦距",
+                            "Focal Length",
+                            "焦点距離",
+                            "Фокусное расстояние",
+                        ),
+                        fl,
+                        palette,
+                    ));
+                }
+                if let Some(eb) = &meta.exposure_bias {
+                    panel = panel.child(info_row(
+                        locale.pick(
+                            "曝光补偿",
+                            "曝光補償",
+                            "Exp. Bias",
+                            "露出補正",
+                            "Экспокоррекция",
+                        ),
+                        eb,
+                        palette,
+                    ));
+                }
+                if let Some(wb) = &meta.white_balance {
+                    panel = panel.child(info_row(
+                        locale.pick(
+                            "白平衡",
+                            "白平衡",
+                            "White Balance",
+                            "ホワイトバランス",
+                            "Баланс белого",
+                        ),
+                        localize_metadata_value(wb, locale),
+                        palette,
+                    ));
+                }
+                if let Some(fls) = &meta.flash {
+                    panel = panel.child(info_row(
+                        locale.pick("闪光灯", "閃光燈", "Flash", "フラッシュ", "Вспышка"),
+                        localize_metadata_value(fls, locale),
+                        palette,
+                    ));
+                }
+                if let Some(mm) = &meta.metering_mode {
+                    panel = panel.child(info_row(
+                        locale.pick(
+                            "测光模式",
+                            "測光模式",
+                            "Metering",
+                            "測光モード",
+                            "Экспозамер",
+                        ),
+                        localize_metadata_value(mm, locale),
+                        palette,
+                    ));
+                }
+                if let Some(dpi) = &meta.dpi {
+                    panel = panel.child(info_row(
+                        locale.pick("分辨率", "解析度", "DPI", "解像度", "Разрешение"),
+                        dpi,
+                        palette,
+                    ));
+                }
+                if let Some(orientation) = &meta.orientation {
+                    panel = panel.child(info_row(
+                        locale.pick("方向", "方向", "Orientation", "向き", "Ориентация"),
+                        localize_metadata_value(orientation, locale),
+                        palette,
+                    ));
+                }
+                if let Some(software) = &meta.software {
+                    panel = panel.child(info_row(
+                        locale.pick("软件", "軟體", "Software", "ソフトウェア", "ПО"),
+                        software,
+                        palette,
+                    ));
+                }
+            }
         }
 
         if let Some(ref gps) = meta.gps {
@@ -2216,6 +2384,44 @@ impl ViewRsApp {
                                 .child(display_neg),
                         ),
                 );
+            }
+            if !ai.details.is_empty() {
+                for (kind, value) in &ai.details {
+                    let label = match kind {
+                        AiFieldKind::Model => {
+                            locale.pick("模型", "模型", "Model", "モデル", "Модель")
+                        }
+                        AiFieldKind::Type => locale.pick("类型", "類型", "Type", "種類", "Тип"),
+                        AiFieldKind::Service => {
+                            locale.pick("服务", "服務", "Service", "サービス", "Сервис")
+                        }
+                        AiFieldKind::Time => locale.pick("时间", "時間", "Time", "日時", "Время"),
+                    };
+                    let display_value = match kind {
+                        AiFieldKind::Type => localize_metadata_value(value, locale).to_owned(),
+                        _ => value.clone(),
+                    };
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(rgb(palette.text_muted))
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(rgb(palette.text_primary))
+                                    .child(display_value),
+                            ),
+                    );
+                }
             }
             if let Some(ref params) = ai.params {
                 panel =

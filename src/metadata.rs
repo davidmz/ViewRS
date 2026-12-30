@@ -24,6 +24,8 @@ const XMP_HEAD_BYTES: usize = 256 * 1024;
 const XMP_TAIL_BYTES: usize = 256 * 1024;
 /// PNG 元数据扫描最大读取字节数（16 MiB），避免打开超大 PNG 时整文件读入内存。
 const MAX_PNG_METADATA_BYTES: usize = 16 * 1024 * 1024;
+/// 非 PNG 大文件 C2PA / AIGC 溯源扫描的前缀读取字节数（4 MiB）。
+const MAX_PROVENANCE_PREFIX_BYTES: usize = 4 * 1024 * 1024;
 
 /// EXIF GPS 地理坐标与可选海拔信息。
 #[derive(Clone, Debug, PartialEq)]
@@ -59,10 +61,19 @@ impl GpsInfo {
     }
 }
 
-/// 从 PNG `tEXt` / `iTXt` 块解析出的 AI 绘图生成元数据。
+/// AI 溯源元数据展示字段类型（便于 UI 按多语言本地化标签）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiFieldKind {
+    Model,
+    Type,
+    Service,
+    Time,
+}
+
+/// 从 PNG `tEXt` / `iTXt` / C2PA 块解析出的 AI 绘图生成元数据。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiMetadata {
-    /// 识别出的来源标签（如 `Stable Diffusion`、`NovelAI`、`ComfyUI`）。
+    /// 识别出的来源标签（如 `Stable Diffusion`、`NovelAI`、`ComfyUI`、`C2PA`）。
     pub source: String,
     /// 正向提示词。
     pub prompt: Option<String>,
@@ -70,6 +81,8 @@ pub struct AiMetadata {
     pub negative_prompt: Option<String>,
     /// 生成参数摘要（Steps / Sampler / CFG / Seed / Model 等）。
     pub params: Option<String>,
+    /// 结构化对齐展示字段（目前用于 C2PA / AIGC 溯源信息：模型 / 类型 / 服务 / 时间）。
+    pub details: Vec<(AiFieldKind, String)>,
 }
 
 /// 供右上角轻量信息浮层展示的结构化元数据。
@@ -83,8 +96,16 @@ pub struct ImageMetadata {
     pub height: u32,
     /// 可读的文件大小字符串（如 `2.45 MB`）。
     pub file_size: String,
-    /// 图片格式标签。
+    /// 图片格式标签（按扩展名或解码器传入）。
     pub format_label: String,
+    /// 通过文件头魔数检测出的真实图片格式（与 `format_label` 不一致时用于提示）。
+    pub actual_format: Option<String>,
+    /// 文件最后修改时间（UTC 格式字符串）。
+    pub modified_at: Option<String>,
+    /// 色彩模型与色深说明（如 `RGBA · 8-bit (32 bpp)`）。
+    pub color_info: Option<String>,
+    /// 色彩空间说明（如 `sRGB`、`Display P3`、`Adobe RGB`）。
+    pub color_space: Option<String>,
     /// 相机型号（EXIF `Model`）。
     pub camera: Option<String>,
     /// 镜头型号（EXIF `LensModel`）。
@@ -95,6 +116,18 @@ pub struct ImageMetadata {
     pub shutter_speed: Option<String>,
     /// 感光度（EXIF `PhotographicSensitivity`，如 `ISO 400`）。
     pub iso: Option<String>,
+    /// 焦距（EXIF `FocalLength` / `FocalLengthIn35mmFilm`）。
+    pub focal_length: Option<String>,
+    /// 曝光补偿（EXIF `ExposureBiasValue`）。
+    pub exposure_bias: Option<String>,
+    /// 白平衡（EXIF `WhiteBalance`）。
+    pub white_balance: Option<String>,
+    /// 闪光灯状态（EXIF `Flash`）。
+    pub flash: Option<String>,
+    /// 测光模式（EXIF `MeteringMode`）。
+    pub metering_mode: Option<String>,
+    /// 分辨率密度（EXIF `XResolution` / `YResolution`）。
+    pub dpi: Option<String>,
     /// 拍摄时间（EXIF `DateTimeOriginal`）。
     pub taken_at: Option<String>,
     /// 原始方向说明（EXIF `Orientation`）。
@@ -110,7 +143,7 @@ pub struct ImageMetadata {
 }
 
 impl ImageMetadata {
-    /// 轻量构建基础元数据（仅 `stat` 文件大小，不读取文件内容、不解析 EXIF/AI）。
+    /// 轻量构建基础元数据（仅 `stat` 文件大小与修改时间，不读取文件内容、不解析 EXIF/AI）。
     #[must_use]
     pub fn basic_from_path(path: &Path, width: u32, height: u32, format_label: &str) -> Self {
         let file_name = path
@@ -119,9 +152,14 @@ impl ImageMetadata {
             .unwrap_or("未命名")
             .to_owned();
 
-        let file_size = fs::metadata(path)
-            .map(|m| format_file_size(m.len()))
-            .unwrap_or_else(|_| "未知".to_owned());
+        let (file_size, modified_at) = match fs::metadata(path) {
+            Ok(m) => {
+                let sz = format_file_size(m.len());
+                let mtime = m.modified().ok().and_then(format_system_time_utc);
+                (sz, mtime)
+            }
+            Err(_) => ("未知".to_owned(), None),
+        };
 
         Self {
             file_name,
@@ -129,12 +167,13 @@ impl ImageMetadata {
             height,
             file_size,
             format_label: format_label.to_owned(),
+            modified_at,
             details_loaded: false,
             ..Self::default()
         }
     }
 
-    /// 按需读取 EXIF、GPS 与 AI 绘图生成元数据（仅在展开 `I` 信息面板时调用）。
+    /// 按需读取真实格式、色彩/色深、EXIF、GPS 与 AI 绘图生成元数据（仅在展开 `I` 信息面板时调用）。
     pub fn load_details(&mut self, path: &Path) {
         if self.details_loaded {
             return;
@@ -147,6 +186,42 @@ impl ImageMetadata {
             self.aperture = exif_text(&exif, Tag::FNumber).map(|v| format!("f/{v}"));
             self.shutter_speed = exif_text(&exif, Tag::ExposureTime).map(|v| format!("{v} s"));
             self.iso = exif_text(&exif, Tag::PhotographicSensitivity).map(|v| format!("ISO {v}"));
+            self.focal_length = extract_focal_length(&exif);
+            self.exposure_bias = extract_exposure_bias(&exif);
+            self.white_balance = exif
+                .get_field(Tag::WhiteBalance, In::PRIMARY)
+                .and_then(|f| f.value.get_uint(0))
+                .and_then(|v| match v {
+                    0 => Some("Auto".to_owned()),
+                    1 => Some("Manual".to_owned()),
+                    _ => None,
+                });
+            self.flash = exif
+                .get_field(Tag::Flash, In::PRIMARY)
+                .and_then(|f| f.value.get_uint(0))
+                .map(|v| {
+                    if (v & 0x01) != 0 {
+                        "Fired".to_owned()
+                    } else {
+                        "Off".to_owned()
+                    }
+                });
+            self.metering_mode = exif
+                .get_field(Tag::MeteringMode, In::PRIMARY)
+                .and_then(|f| f.value.get_uint(0))
+                .and_then(metering_mode_label)
+                .map(str::to_owned);
+            self.dpi = extract_dpi(&exif);
+            self.color_space = exif
+                .get_field(Tag::ColorSpace, In::PRIMARY)
+                .and_then(|f| f.value.get_uint(0))
+                .and_then(|v| match v {
+                    1 => Some("sRGB".to_owned()),
+                    2 => Some("Adobe RGB".to_owned()),
+                    0xffff => Some("Uncalibrated".to_owned()),
+                    _ => None,
+                });
+            self.color_info = extract_exif_color_info(&exif);
             self.taken_at = exif_text(&exif, Tag::DateTimeOriginal);
             self.orientation = exif
                 .get_field(Tag::Orientation, In::PRIMARY)
@@ -160,22 +235,54 @@ impl ImageMetadata {
         let Some((head, tail)) = read_head_tail(path) else {
             return;
         };
-        let is_png = self.format_label.eq_ignore_ascii_case("PNG")
+
+        self.actual_format = detect_actual_format(&head).map(str::to_owned);
+        if let Some(info) = parse_header_color_info(&head)
+            && self.color_info.is_none()
+        {
+            self.color_info = Some(info);
+        }
+        if self.color_space.is_none() {
+            self.color_space = parse_header_color_space(&head);
+        }
+
+        let is_png = self.actual_format.as_deref() == Some("PNG")
+            || self.format_label.eq_ignore_ascii_case("PNG")
             || head.starts_with(b"\x89PNG\r\n\x1a\n")
             || path
                 .extension()
                 .and_then(|s| s.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+        let mut provenance_prefix: Option<Vec<u8>> = None;
         if self.ai.is_none() && is_png {
             if tail.is_none() {
                 // 文件 ≤ 512 KiB，已完整读入 `head`。
                 self.ai = parse_png_ai_metadata(&head);
             } else if let Ok(png_bytes) = read_file_prefix(path, MAX_PNG_METADATA_BYTES as u64) {
                 self.ai = parse_png_ai_metadata(&png_bytes);
+                provenance_prefix = Some(png_bytes);
             }
         }
         if self.ai.is_none() {
             self.ai = parse_xmp_slice(&head).or_else(|| tail.as_deref().and_then(parse_xmp_slice));
+        }
+        // 非 PNG 大文件：C2PA / AIGC 可能位于首部 256 KiB 之后，按上游 4 MiB 前缀读取，
+        // 同时保留尾部 256 KiB 扫描，避免漏掉放在文件尾部的溯源记录。
+        if self.ai.is_none()
+            && !is_png
+            && tail.is_some()
+            && let Ok(prefix) = read_file_prefix(path, MAX_PROVENANCE_PREFIX_BYTES as u64)
+        {
+            provenance_prefix = Some(prefix);
+        }
+        let provenance_head = provenance_prefix.as_deref().unwrap_or(&head);
+        if self.ai.is_none() {
+            self.ai = parse_c2pa_ai_metadata(provenance_head)
+                .or_else(|| tail.as_deref().and_then(parse_c2pa_ai_metadata));
+        }
+        if self.ai.is_none() {
+            self.ai = parse_aigc_bytes_metadata(provenance_head)
+                .or_else(|| tail.as_deref().and_then(parse_aigc_bytes_metadata));
         }
     }
 
@@ -569,9 +676,273 @@ fn unescape_xml(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// 轻量零依赖 C2PA / JUMBF 溯源元数据解析（通吃 PNG `caBX`、JPEG `APP11`、WebP、AVIF/HEIC）。
+///
+/// 仅提取标准声明字段（生成器、模型名/版本、IPTC 数字来源类型与创建时间），不执行联网验签。
+fn parse_c2pa_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
+    if !contains_bytes(bytes, b"jumdc2pa")
+        && !contains_bytes(bytes, b"c2pa.claim")
+        && !contains_bytes(bytes, b"c2pa.actions")
+    {
+        return None;
+    }
+
+    let agent_slice = find_bytes(bytes, b"softwareAgent").map(|i| &bytes[i..]);
+    let agent_name = agent_slice
+        .and_then(|s| cbor_text_after_key(s, b"name", 128))
+        .filter(|s| !s.is_empty());
+    let agent_version = agent_slice
+        .and_then(|s| cbor_text_after_key(s, b"version", 64))
+        .filter(|s| !s.is_empty());
+    let claim_gen = find_bytes(bytes, b"claim_generator_info")
+        .and_then(|i| cbor_text_after_key(&bytes[i..], b"name", 160))
+        .filter(|s| !s.is_empty());
+    let digital_source = find_bytes(bytes, b"digitalSourceType")
+        .and_then(|i| cbor_text_after_key(&bytes[i..], b"digitalSourceType", 256));
+    let description = find_bytes(bytes, b"c2pa.created")
+        .and_then(|i| cbor_text_after_key(&bytes[i..], b"description", 192))
+        .filter(|s| !s.is_empty());
+    let when = find_bytes(bytes, b"c2pa.created")
+        .and_then(|i| cbor_text_after_key(&bytes[i..], b"when", 128))
+        .filter(|s| s.len() >= 10);
+
+    let agent_label = match (agent_name, agent_version) {
+        (Some(n), Some(v)) => Some(format!("{n} {v}")),
+        (Some(n), None) => Some(n),
+        (None, _) => None,
+    };
+
+    let mut details = Vec::new();
+    let mut source_type: Option<&'static str> = None;
+    if let Some(model) = &agent_label {
+        details.push((AiFieldKind::Model, model.clone()));
+    } else if let Some(desc) = &description {
+        details.push((AiFieldKind::Model, desc.clone()));
+    }
+    if let Some(ds) = digital_source.as_deref() {
+        let lower = ds.to_ascii_lowercase();
+        let label = if lower.contains("compositewithtrainedalgorithmicmedia") {
+            Some("AI 合成媒体")
+        } else if lower.contains("trainedalgorithmicmedia") {
+            Some("AI 生成媒体")
+        } else if lower.contains("algorithmicallyenhanced") {
+            Some("AI 增强媒体")
+        } else if lower.contains("algorithmicmedia") {
+            Some("算法生成媒体")
+        } else {
+            None
+        };
+        if let Some(l) = label {
+            source_type = Some(l);
+            details.push((AiFieldKind::Type, l.to_owned()));
+        }
+    }
+    if let Some(gen_name) = claim_gen.as_deref()
+        && agent_label.as_deref() != Some(gen_name)
+    {
+        details.push((AiFieldKind::Service, gen_name.to_owned()));
+    }
+    if let Some(ts) = when {
+        details.push((AiFieldKind::Time, format_c2pa_timestamp(&ts)));
+    }
+    if details.is_empty() && source_type.is_none() {
+        return None;
+    }
+
+    Some(AiMetadata {
+        source: "C2PA".to_owned(),
+        prompt: None,
+        negative_prompt: None,
+        params: None,
+        details,
+    })
+}
+
+/// 将 ISO 8601 时间戳（如 `2026-05-07T00:00:00Z`）整理为简洁日期或日期时间。
+fn format_c2pa_timestamp(raw: &str) -> String {
+    if let Some((date, time_part)) = raw.split_once('T') {
+        let time_clean = time_part
+            .trim_end_matches('Z')
+            .split('+')
+            .next()
+            .unwrap_or(time_part);
+        if time_clean.starts_with("00:00:00") {
+            return date.to_owned();
+        }
+        if let Some(hm) = time_clean.get(..5)
+            && hm.is_ascii()
+        {
+            return format!("{date} {hm}");
+        }
+        return date.to_owned();
+    }
+    raw.to_owned()
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    find_bytes(haystack, needle).is_some()
+}
+
+/// 在限定窗口内查找 CBOR 键名并解码其紧随其后的 UTF-8 文本值（支持短串、`0x78` u8 长度与 `0x79` u16 长度）。
+fn cbor_text_after_key(bytes: &[u8], key: &[u8], max_window: usize) -> Option<String> {
+    let window = &bytes[..bytes.len().min(max_window)];
+    let idx = find_bytes(window, key)?;
+    let mut pos = idx + key.len();
+    // 可选跳过 CBOR Tag 0（RFC 3339 时间戳 `0xc0`）
+    if window.get(pos) == Some(&0xc0) {
+        pos += 1;
+    }
+    let header = *window.get(pos)?;
+    if (header >> 5) != 3 {
+        return None;
+    }
+    let additional = header & 0x1f;
+    let (str_len, data_start) = match additional {
+        0..=23 => (usize::from(additional), pos + 1),
+        24 => {
+            let len = usize::from(*window.get(pos + 1)?);
+            (len, pos + 2)
+        }
+        25 => {
+            let hi = usize::from(*window.get(pos + 1)?);
+            let lo = usize::from(*window.get(pos + 2)?);
+            ((hi << 8) | lo, pos + 3)
+        }
+        _ => return None,
+    };
+    let end = data_start.checked_add(str_len)?;
+    let raw = window.get(data_start..end)?;
+    let text = std::str::from_utf8(raw).ok()?.trim();
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+fn contains_aigc_producer(text: &str) -> bool {
+    text.contains("\"ContentProducer\"")
+        || text.contains("\"contentproducer\"")
+        || text.contains("\"content_producer\"")
+}
+
+/// 解析国标 GB 45438-2025 `AIGC` JSON 隐式标识（覆盖豆包 / 即梦 / Seedream / 通义千问 / 混元 / 可灵等）。
+fn parse_aigc_json_str(raw: &str) -> Option<AiMetadata> {
+    let trimmed = raw.trim();
+    if !contains_aigc_producer(trimmed) {
+        return None;
+    }
+    let label = extract_json_string(trimmed, "Label")
+        .or_else(|| extract_json_string(trimmed, "label"))
+        .or_else(|| {
+            // 兼容未加引号的 `"Label": 1` 数值写法
+            let lower = trimmed.to_ascii_lowercase();
+            let idx = lower.find("\"label\"")?;
+            let rest = lower[idx + 7..]
+                .trim_start()
+                .strip_prefix(':')?
+                .trim_start();
+            let digit = rest.chars().next()?;
+            digit.is_ascii_digit().then(|| digit.to_string())
+        });
+    let producer = extract_json_string(trimmed, "ContentProducer")
+        .or_else(|| extract_json_string(trimmed, "contentproducer"))
+        .or_else(|| extract_json_string(trimmed, "content_producer"));
+    let propagator = extract_json_string(trimmed, "ContentPropagator")
+        .or_else(|| extract_json_string(trimmed, "contentpropagator"))
+        .or_else(|| extract_json_string(trimmed, "content_propagator"));
+
+    let mut details = Vec::new();
+    let type_label = match label.as_deref() {
+        Some("1") => Some("AI 生成媒体"),
+        Some("2") => Some("AI 合成媒体"),
+        Some("3") => Some("AI 增强媒体"),
+        _ => Some("AI 生成媒体"),
+    };
+    if let Some(t) = type_label {
+        details.push((AiFieldKind::Type, t.to_owned()));
+    }
+    if let Some(p) = producer.as_deref().filter(|s| !s.is_empty()) {
+        details.push((AiFieldKind::Service, p.to_owned()));
+    } else if let Some(prop) = propagator.as_deref().filter(|s| !s.is_empty()) {
+        details.push((AiFieldKind::Service, prop.to_owned()));
+    }
+
+    Some(AiMetadata {
+        source: "AIGC".to_owned(),
+        prompt: None,
+        negative_prompt: None,
+        params: None,
+        details,
+    })
+}
+
+/// 从原始字节流（JPEG APP / XMP `<TC260:AIGC>` / WebP / PNG 头部）中扫描国标 `AIGC` JSON 对象。
+fn parse_aigc_bytes_metadata(bytes: &[u8]) -> Option<AiMetadata> {
+    // 1) 优先匹配 XMP `<TC260:AIGC>...</TC260:AIGC>`（或任意命名空间 `:AIGC>`），兼容 `&quot;` 转义
+    if let Some(tag_end) = find_bytes(bytes, b":AIGC>").or_else(|| find_bytes(bytes, b":aigc>")) {
+        let start = tag_end + 6;
+        let tail = &bytes[start..bytes.len().min(start + 4096)];
+        if let Some(close) = find_bytes(tail, b"</")
+            && let Ok(inner) = std::str::from_utf8(&tail[..close])
+        {
+            let unescaped = unescape_xml(inner);
+            if let Some(ai) = parse_aigc_json_str(&unescaped) {
+                return Some(ai);
+            }
+        }
+    }
+
+    // 2) 回退：直接扫描未转义的 JSON（或带 `&quot;` 的 JSON）
+    const PRODUCER_MARKERS: &[&[u8]] = &[
+        b"\"ContentProducer\"",
+        b"\"contentproducer\"",
+        b"\"content_producer\"",
+        b"&quot;ContentProducer&quot;",
+        b"&quot;contentproducer&quot;",
+        b"&quot;content_producer&quot;",
+    ];
+    if let Some(idx) = PRODUCER_MARKERS
+        .iter()
+        .filter_map(|marker| find_bytes(bytes, marker))
+        .min()
+    {
+        let escaped = bytes
+            .get(idx..)
+            .is_some_and(|rest| rest.starts_with(b"&quot;"));
+        let start = bytes[..idx].iter().rposition(|&b| b == b'{')?;
+        let window = if escaped { 4096 } else { 2048 };
+        let tail = &bytes[start..bytes.len().min(start + window)];
+        let end = tail.iter().position(|&b| b == b'}')?;
+        let raw = std::str::from_utf8(&tail[..=end]).ok()?;
+        if escaped {
+            let unescaped = unescape_xml(raw);
+            return parse_aigc_json_str(&unescaped);
+        }
+        return parse_aigc_json_str(raw);
+    }
+
+    None
+}
+
 fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
     if texts.is_empty() {
         return None;
+    }
+
+    // 0. 国标 GB 45438-2025 `AIGC` JSON（PNG `tEXt`/`iTXt` 键名 `AIGC` 或 EXIF/XMP JSON）
+    if let Some((_, raw)) = texts
+        .iter()
+        .find(|(k, v)| k.eq_ignore_ascii_case("AIGC") || contains_aigc_producer(v))
+        && let Some(ai) = parse_aigc_json_str(raw)
+    {
+        return Some(ai);
     }
 
     // 1. Automatic1111 / Forge / reForge / SD.Next
@@ -610,6 +981,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             prompt: prompt.or_else(|| Some(raw.to_owned())),
             negative_prompt,
             params: (!param_parts.is_empty()).then(|| param_parts.join(" · ")),
+            details: Vec::new(),
         });
     }
 
@@ -635,6 +1007,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             prompt,
             negative_prompt,
             params: (!param_parts.is_empty()).then(|| param_parts.join(" · ")),
+            details: Vec::new(),
         });
     }
 
@@ -682,6 +1055,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             prompt,
             negative_prompt,
             params: (!param_parts.is_empty()).then(|| param_parts.join(" · ")),
+            details: Vec::new(),
         });
     }
 
@@ -712,6 +1086,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             prompt,
             negative_prompt,
             params: (!param_parts.is_empty()).then(|| param_parts.join(" · ")),
+            details: Vec::new(),
         });
     }
 
@@ -725,6 +1100,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             prompt: None,
             negative_prompt: None,
             params: Some("包含 Workflow 节点图".to_owned()),
+            details: Vec::new(),
         });
     }
 
@@ -735,6 +1111,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
             prompt: Some(raw.to_owned()),
             negative_prompt: None,
             params: None,
+            details: Vec::new(),
         });
     }
 
@@ -763,6 +1140,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
                 prompt: Some(raw.to_owned()),
                 negative_prompt: None,
                 params: None,
+                details: Vec::new(),
             });
         }
         if k.eq_ignore_ascii_case("description")
@@ -786,6 +1164,7 @@ fn interpret_ai_texts(texts: &[(String, String)]) -> Option<AiMetadata> {
                 prompt: Some(raw.to_owned()),
                 negative_prompt: None,
                 params: None,
+                details: Vec::new(),
             });
         }
     }
@@ -825,6 +1204,7 @@ fn parse_a1111_parameters(raw: &str) -> AiMetadata {
         prompt,
         negative_prompt,
         params,
+        details: Vec::new(),
     }
 }
 
@@ -1076,6 +1456,99 @@ pub fn localize_metadata_value(raw: &str, locale: Locale) -> &str {
             "不明な向き",
             "Неизвестная ориентация",
         ),
+        "AI 生成媒体" => locale.pick(
+            "AI 生成媒体",
+            "AI 生成媒體",
+            "AI-generated",
+            "AI 生成メディア",
+            "Сгенерировано ИИ",
+        ),
+        "AI 合成媒体" => locale.pick(
+            "AI 合成媒体",
+            "AI 合成媒體",
+            "AI composite",
+            "AI 合成メディア",
+            "Создано с участием ИИ",
+        ),
+        "AI 增强媒体" => locale.pick(
+            "AI 增强媒体",
+            "AI 增強媒體",
+            "AI-enhanced",
+            "AI 補正メディア",
+            "Обработано ИИ",
+        ),
+        "算法生成媒体" => locale.pick(
+            "算法生成媒体",
+            "演算法生成媒體",
+            "Algorithmic media",
+            "アルゴリズム生成",
+            "Алгоритмический контент",
+        ),
+        "Auto" => locale.pick("自动", "自動", "Auto", "自動", "Авто"),
+        "Manual" => locale.pick("手动", "手動", "Manual", "手動", "Вручную"),
+        "Fired" => locale.pick("已闪光", "已閃光", "Fired", "発光", "Сработала"),
+        "Off" => locale.pick("未闪光", "未閃光", "Off", "発光なし", "Не сработала"),
+        "Average" => locale.pick("平均测光", "平均測光", "Average", "平均測光", "Средний"),
+        "Center-weighted" => locale.pick(
+            "中央重点测光",
+            "中央重點測光",
+            "Center-weighted",
+            "中央重点測光",
+            "Центровзвешенный",
+        ),
+        "Spot" => locale.pick("点测光", "點測光", "Spot", "スポット測光", "Точечный"),
+        "Multi-spot" => locale.pick(
+            "多点测光",
+            "多點測光",
+            "Multi-spot",
+            "マルチスポット測光",
+            "Многоточечный",
+        ),
+        "Pattern" => locale.pick(
+            "矩阵测光",
+            "矩陣測光",
+            "Pattern",
+            "パターン測光",
+            "Матричный",
+        ),
+        "Partial" => locale.pick("局部测光", "局部測光", "Partial", "部分測光", "Частичный"),
+        "Uncalibrated" => locale.pick(
+            "未校准",
+            "未校準",
+            "Uncalibrated",
+            "未校正",
+            "Некалиброванное",
+        ),
+        "Linear" => locale.pick("线性", "線性", "Linear", "リニア", "Линейное"),
+        "Grayscale" => locale.pick(
+            "灰度",
+            "灰階",
+            "Grayscale",
+            "グレースケール",
+            "Оттенки серого",
+        ),
+        "Grayscale+A" => locale.pick(
+            "灰度+Alpha",
+            "灰階+Alpha",
+            "Grayscale+A",
+            "グレースケール+A",
+            "Оттенки серого+Альфа",
+        ),
+        "Indexed" => locale.pick(
+            "索引色",
+            "索引色",
+            "Indexed",
+            "インデックスカラー",
+            "Индексированный",
+        ),
+        "Color" => locale.pick("彩色", "彩色", "Color", "カラー", "Цветной"),
+        "Vector (RGBA)" => locale.pick(
+            "矢量 (RGBA)",
+            "向量 (RGBA)",
+            "Vector (RGBA)",
+            "ベクター (RGBA)",
+            "Вектор (RGBA)",
+        ),
         other => other,
     }
 }
@@ -1097,6 +1570,401 @@ pub fn format_file_size(bytes: u64) -> String {
     } else {
         format!("{bytes} B")
     }
+}
+
+fn format_system_time_utc(time: std::time::SystemTime) -> Option<String> {
+    let secs = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let days = (secs / 86_400) as i64;
+    let tod = secs % 86_400;
+    let hour = tod / 3_600;
+    let minute = (tod % 3_600) / 60;
+    let second = tod % 60;
+    // Howard Hinnant's civil_from_days algorithm (UTC).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    Some(format!(
+        "{year:04}-{m:02}-{d:02} {hour:02}:{minute:02}:{second:02} UTC"
+    ))
+}
+
+fn metering_mode_label(code: u32) -> Option<&'static str> {
+    match code {
+        1 => Some("Average"),
+        2 => Some("Center-weighted"),
+        3 => Some("Spot"),
+        4 => Some("Multi-spot"),
+        5 => Some("Pattern"),
+        6 => Some("Partial"),
+        _ => None,
+    }
+}
+
+fn extract_focal_length(exif: &exif::Exif) -> Option<String> {
+    let focal = exif
+        .get_field(Tag::FocalLength, In::PRIMARY)
+        .and_then(|f| match &f.value {
+            exif::Value::Rational(v) if !v.is_empty() && v[0].denom != 0 => {
+                Some(v[0].num as f64 / v[0].denom as f64)
+            }
+            _ => None,
+        });
+    let eq35 = exif
+        .get_field(Tag::FocalLengthIn35mmFilm, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0));
+    match (focal, eq35) {
+        (Some(mm), Some(e)) if e > 0 => Some(format!("{mm:.1} mm (35mm: {e} mm)")),
+        (Some(mm), _) => Some(format!("{mm:.1} mm")),
+        (None, Some(e)) if e > 0 => Some(format!("{e} mm (35mm)")),
+        _ => None,
+    }
+}
+
+fn extract_exposure_bias(exif: &exif::Exif) -> Option<String> {
+    let field = exif.get_field(Tag::ExposureBiasValue, In::PRIMARY)?;
+    match &field.value {
+        exif::Value::SRational(v) if !v.is_empty() && v[0].denom != 0 => {
+            let ev = v[0].num as f64 / v[0].denom as f64;
+            if ev.abs() < 0.005 {
+                Some("0 EV".to_owned())
+            } else {
+                Some(format!("{ev:+.1} EV"))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn extract_dpi(exif: &exif::Exif) -> Option<String> {
+    let read_rat = |tag: Tag| -> Option<f64> {
+        exif.get_field(tag, In::PRIMARY)
+            .and_then(|f| match &f.value {
+                exif::Value::Rational(v) if !v.is_empty() && v[0].denom != 0 => {
+                    Some(v[0].num as f64 / v[0].denom as f64)
+                }
+                _ => None,
+            })
+    };
+    let x = read_rat(Tag::XResolution)?;
+    let y = read_rat(Tag::YResolution).unwrap_or(x);
+    if !x.is_finite() || !y.is_finite() || x <= 0.0 || y <= 0.0 {
+        return None;
+    }
+    let unit = exif
+        .get_field(Tag::ResolutionUnit, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0));
+    let (xd, yd) = if unit == Some(3) {
+        (x * 2.54, y * 2.54)
+    } else {
+        (x, y)
+    };
+    let xr = xd.round() as u32;
+    let yr = yd.round() as u32;
+    if xr == yr {
+        Some(format!("{xr} dpi"))
+    } else {
+        Some(format!("{xr} × {yr} dpi"))
+    }
+}
+
+fn extract_exif_color_info(exif: &exif::Exif) -> Option<String> {
+    let bps = exif
+        .get_field(Tag::BitsPerSample, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))?;
+    let spp = exif
+        .get_field(Tag::SamplesPerPixel, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .unwrap_or(1);
+    let model = exif
+        .get_field(Tag::PhotometricInterpretation, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .and_then(|p| match p {
+            0 | 1 => Some("Grayscale"),
+            2 => Some(if spp >= 4 { "RGBA" } else { "RGB" }),
+            3 => Some("Indexed"),
+            5 => Some("CMYK"),
+            6 => Some("YCbCr"),
+            _ => None,
+        })
+        .unwrap_or(match spp {
+            1 => "Grayscale",
+            3 => "RGB",
+            4 => "RGBA",
+            _ => "Color",
+        });
+    let bpp = bps.checked_mul(spp)?;
+    Some(format!("{model} · {bps}-bit ({bpp} bpp)"))
+}
+
+fn detect_actual_format(head: &[u8]) -> Option<&'static str> {
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("PNG");
+    }
+    if head.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("JPEG");
+    }
+    if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        return Some("GIF");
+    }
+    if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        return Some("WebP");
+    }
+    if head.starts_with(b"BM") {
+        return Some("BMP");
+    }
+    if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
+        return Some("TIFF");
+    }
+    if head.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        return Some("ICO");
+    }
+    if head.starts_with(b"qoif") {
+        return Some("QOI");
+    }
+    if head.starts_with(&[0xff, 0x0a])
+        || head.starts_with(&[
+            0x00, 0x00, 0x00, 0x0c, b'J', b'X', b'L', b' ', 0x0d, 0x0a, 0x87, 0x0a,
+        ])
+    {
+        return Some("JXL");
+    }
+    if head.len() >= 12 && &head[4..8] == b"ftyp" {
+        let brand = &head[8..12];
+        if brand == b"avif" || brand == b"avis" {
+            return Some("AVIF");
+        }
+        if matches!(
+            brand,
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
+        ) {
+            return Some("HEIC");
+        }
+    }
+    if head.len() >= 2 && head[0] == b'P' && matches!(head[1], b'1'..=b'7') {
+        return Some("PNM");
+    }
+    let trim_start = head
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(head.len());
+    let sample = &head[trim_start..head.len().min(trim_start + 512)];
+    if sample.starts_with(b"<svg")
+        || (sample.starts_with(b"<?xml") && sample.windows(4).any(|w| w == b"<svg"))
+    {
+        return Some("SVG");
+    }
+    None
+}
+
+fn parse_header_color_info(head: &[u8]) -> Option<String> {
+    // PNG IHDR
+    if head.len() >= 26 && head.starts_with(b"\x89PNG\r\n\x1a\n") && &head[12..16] == b"IHDR" {
+        let bit_depth = head[24];
+        let color_type = head[25];
+        let (model, channels): (&str, u16) = match color_type {
+            0 => ("Grayscale", 1),
+            2 => ("RGB", 3),
+            3 => ("Indexed", 1),
+            4 => ("Grayscale+A", 2),
+            6 => ("RGBA", 4),
+            _ => return None,
+        };
+        let bpp = u16::from(bit_depth) * channels;
+        return Some(format!("{model} · {bit_depth}-bit ({bpp} bpp)"));
+    }
+
+    // JPEG SOF0..SOF15
+    if head.starts_with(&[0xff, 0xd8]) {
+        let mut i = 2usize;
+        while i + 9 < head.len() {
+            if head[i] != 0xff {
+                i += 1;
+                continue;
+            }
+            while i < head.len() && head[i] == 0xff {
+                i += 1;
+            }
+            if i >= head.len() {
+                break;
+            }
+            let marker = head[i];
+            i += 1;
+            if matches!(marker, 0xd8 | 0xd9 | 0x01 | 0xd0..=0xd7) {
+                continue;
+            }
+            if i + 2 > head.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([head[i], head[i + 1]]) as usize;
+            if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+                if i + 8 <= head.len() {
+                    let precision = head[i + 2];
+                    let components = head[i + 7];
+                    let model = match components {
+                        1 => "Grayscale",
+                        3 => "YCbCr",
+                        4 => "CMYK",
+                        _ => "Color",
+                    };
+                    let bpp = u16::from(precision) * u16::from(components);
+                    return Some(format!("{model} · {precision}-bit ({bpp} bpp)"));
+                }
+                break;
+            }
+            if seg_len < 2 {
+                break;
+            }
+            i = i.saturating_add(seg_len);
+        }
+        return None;
+    }
+
+    // GIF
+    if head.len() >= 11 && (head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a")) {
+        let packed = head[10];
+        let color_res = ((packed >> 4) & 0x07) + 1;
+        return Some(format!("Indexed · {color_res}-bit"));
+    }
+
+    // BMP
+    if head.len() >= 30 && head.starts_with(b"BM") {
+        let bpp = u16::from_le_bytes([head[28], head[29]]);
+        if bpp > 0 {
+            let model = match bpp {
+                1 | 4 | 8 => "Indexed",
+                16 | 24 => "RGB",
+                32 => "RGBA",
+                _ => "Color",
+            };
+            return Some(format!("{model} · {bpp} bpp"));
+        }
+    }
+
+    // WebP
+    if head.len() >= 21 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        let chunk = &head[12..16];
+        if chunk == b"VP8X" {
+            let has_alpha = (head[20] & 0x10) != 0;
+            return Some(if has_alpha {
+                "RGBA · 8-bit (32 bpp)".to_owned()
+            } else {
+                "RGB · 8-bit (24 bpp)".to_owned()
+            });
+        }
+        if chunk == b"VP8L" && head.len() >= 25 {
+            let has_alpha = (head[24] & 0x10) != 0;
+            return Some(if has_alpha {
+                "RGBA · 8-bit (32 bpp)".to_owned()
+            } else {
+                "RGB · 8-bit (24 bpp)".to_owned()
+            });
+        }
+        if chunk == b"VP8 " {
+            return Some("YCbCr · 8-bit (24 bpp)".to_owned());
+        }
+    }
+
+    // QOI
+    if head.len() >= 14 && head.starts_with(b"qoif") {
+        let channels = head[12];
+        return Some(match channels {
+            3 => "RGB · 8-bit (24 bpp)".to_owned(),
+            4 => "RGBA · 8-bit (32 bpp)".to_owned(),
+            _ => return None,
+        });
+    }
+
+    // SVG
+    if detect_actual_format(head) == Some("SVG") {
+        return Some("Vector (RGBA)".to_owned());
+    }
+
+    None
+}
+
+fn parse_header_color_space(head: &[u8]) -> Option<String> {
+    if head.len() >= 14 && head.starts_with(b"qoif") {
+        return match head[13] {
+            0 => Some("sRGB".to_owned()),
+            1 => Some("Linear".to_owned()),
+            _ => None,
+        };
+    }
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let slice = head;
+        let mut pos = 8usize;
+        while pos.saturating_add(8) <= slice.len() {
+            let len =
+                u32::from_be_bytes([slice[pos], slice[pos + 1], slice[pos + 2], slice[pos + 3]])
+                    as usize;
+            let chunk_type = &slice[pos + 4..pos + 8];
+            let data_start = pos + 8;
+            let Some(data_end) = data_start.checked_add(len) else {
+                break;
+            };
+            let Some(next_pos) = data_end.checked_add(4) else {
+                break;
+            };
+            let available_end = data_end.min(slice.len());
+            if chunk_type == b"sRGB" {
+                return Some("sRGB".to_owned());
+            }
+            if chunk_type == b"iCCP" && data_start < available_end {
+                let data = &slice[data_start..available_end];
+                if let Some(nul) = data.iter().position(|&b| b == 0)
+                    && let Some(rest) = data.get(nul + 1..)
+                    && rest.first() == Some(&0)
+                    && let Some(compressed) = rest.get(1..)
+                {
+                    let (inflated, _) = inflate_zlib(compressed, 1024 * 1024);
+                    if let Some(name) = sniff_icc_profile_name(&inflated) {
+                        return Some(name);
+                    }
+                }
+                if let Some(name) = sniff_icc_profile_name(data) {
+                    return Some(name);
+                }
+            }
+            if chunk_type == b"IEND" || next_pos > slice.len() {
+                break;
+            }
+            pos = next_pos;
+        }
+        return None;
+    }
+    if head.starts_with(&[0xff, 0xd8]) {
+        let limit = head.len().min(65_536);
+        let slice = &head[..limit];
+        if slice.windows(12).any(|w| w == b"ICC_PROFILE\0")
+            && let Some(name) = sniff_icc_profile_name(slice)
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn sniff_icc_profile_name(bytes: &[u8]) -> Option<String> {
+    const KNOWN: &[(&[u8], &str)] = &[
+        (b"Display P3", "Display P3"),
+        (b"Adobe RGB", "Adobe RGB"),
+        (b"ProPhoto RGB", "ProPhoto RGB"),
+        (b"Rec. 2020", "Rec. 2020"),
+        (b"sRGB IEC61966", "sRGB"),
+    ];
+    for (needle, label) in KNOWN {
+        if bytes.windows(needle.len()).any(|w| w == *needle) {
+            return Some((*label).to_owned());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1438,6 +2306,73 @@ mod tests {
                     "Неизвестная ориентация",
                 ],
             ),
+            (
+                "AI 生成媒体",
+                [
+                    "AI 生成媒体",
+                    "AI 生成媒體",
+                    "AI-generated",
+                    "AI 生成メディア",
+                    "Сгенерировано ИИ",
+                ],
+            ),
+            (
+                "AI 合成媒体",
+                [
+                    "AI 合成媒体",
+                    "AI 合成媒體",
+                    "AI composite",
+                    "AI 合成メディア",
+                    "Создано с участием ИИ",
+                ],
+            ),
+            ("Auto", ["自动", "自動", "Auto", "自動", "Авто"]),
+            (
+                "Spot",
+                ["点测光", "點測光", "Spot", "スポット測光", "Точечный"],
+            ),
+            (
+                "Uncalibrated",
+                [
+                    "未校准",
+                    "未校準",
+                    "Uncalibrated",
+                    "未校正",
+                    "Некалиброванное",
+                ],
+            ),
+            ("Linear", ["线性", "線性", "Linear", "リニア", "Линейное"]),
+            (
+                "Grayscale",
+                [
+                    "灰度",
+                    "灰階",
+                    "Grayscale",
+                    "グレースケール",
+                    "Оттенки серого",
+                ],
+            ),
+            (
+                "Indexed",
+                [
+                    "索引色",
+                    "索引色",
+                    "Indexed",
+                    "インデックスカラー",
+                    "Индексированный",
+                ],
+            ),
+            ("Color", ["彩色", "彩色", "Color", "カラー", "Цветной"]),
+            (
+                "Vector (RGBA)",
+                [
+                    "矢量 (RGBA)",
+                    "向量 (RGBA)",
+                    "Vector (RGBA)",
+                    "ベクター (RGBA)",
+                    "Вектор (RGBA)",
+                ],
+            ),
         ];
         let locales = [
             Locale::ZhCn,
@@ -1461,5 +2396,265 @@ mod tests {
                 assert_eq!(localize_metadata_value(passthrough, locale), passthrough);
             }
         }
+    }
+
+    #[test]
+    fn parses_c2pa_jumbf_provenance_across_formats() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"jumdc2pa\0");
+        payload.extend_from_slice(b"c2pa.actions.v2");
+        payload.extend_from_slice(b"factionlc2pa.createddwhen\xc0t2026-05-07T00:00:00Z");
+        payload.extend_from_slice(b"msoftwareAgent\xa2dnameigpt-imagegversiongpre-2.0");
+        payload.extend_from_slice(
+            b"qdigitalSourceTypexFhttp://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia",
+        );
+        payload.extend_from_slice(b"tclaim_generator_info\xa1dnamex\x18OpenAI Media Service API");
+
+        let ai = parse_c2pa_ai_metadata(&payload).expect("parse C2PA provenance");
+        assert_eq!(ai.source, "C2PA");
+        assert!(ai.prompt.is_none());
+        assert!(ai.params.is_none());
+        assert_eq!(
+            ai.details,
+            vec![
+                (AiFieldKind::Model, "gpt-image pre-2.0".to_owned()),
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Service, "OpenAI Media Service API".to_owned()),
+                (AiFieldKind::Time, "2026-05-07".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_google_gemini_c2pa_description() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"jumdc2pa\0");
+        payload.extend_from_slice(
+            b"tclaim_generator_info\xa1dnamex\"Google C2PA Core Generator Library",
+        );
+        payload.extend_from_slice(
+            b"factionlc2pa.createdkdescriptionx Created by Google Generative AI.",
+        );
+        payload.extend_from_slice(
+            b"qdigitalSourceTypexFhttp://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia",
+        );
+
+        let ai = parse_c2pa_ai_metadata(&payload).expect("parse Gemini C2PA");
+        assert_eq!(ai.source, "C2PA");
+        assert_eq!(
+            ai.details,
+            vec![
+                (
+                    AiFieldKind::Model,
+                    "Created by Google Generative AI.".to_owned()
+                ),
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (
+                    AiFieldKind::Service,
+                    "Google C2PA Core Generator Library".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_gb45438_aigc_json_metadata() {
+        let raw = r#"{"Label":"1","ContentProducer":"ByteDance Doubao","ProduceID":"abc123","ContentPropagator":"ByteDance","PropagateID":"xyz789"}"#;
+        let ai = parse_aigc_bytes_metadata(raw.as_bytes()).expect("parse AIGC JSON");
+        assert_eq!(ai.source, "AIGC");
+        assert_eq!(
+            ai.details,
+            vec![
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Service, "ByteDance Doubao".to_owned()),
+            ]
+        );
+
+        let xmp = br#"<rdf:Description xmlns:TC260="http://www.tc260.org.cn/ns/AIGC/1.0/"><TC260:AIGC>{&quot;Label&quot;:&quot;1&quot;,&quot;ContentProducer&quot;:&quot;doubao&quot;,&quot;ProduceID&quot;:&quot;6d3c14c3&quot;}</TC260:AIGC></rdf:Description>"#;
+        let ai2 = parse_aigc_bytes_metadata(xmp).expect("parse XML-escaped TC260:AIGC");
+        assert_eq!(ai2.source, "AIGC");
+        assert_eq!(
+            ai2.details,
+            vec![
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Service, "doubao".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn detects_actual_format_and_header_color_info() {
+        // Minimal PNG IHDR: 16x16, 8-bit, RGBA (color_type=6)
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&16u32.to_be_bytes());
+        png.extend_from_slice(&16u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png.extend_from_slice(&[0, 0, 0, 0]);
+        assert_eq!(detect_actual_format(&png), Some("PNG"));
+        assert_eq!(
+            parse_header_color_info(&png).as_deref(),
+            Some("RGBA · 8-bit (32 bpp)")
+        );
+
+        // Minimal JPEG SOF0: 8-bit, 3 components (YCbCr)
+        let jpg = [
+            0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 8, 0x00, 0x10, 0x00, 0x10, 3,
+        ];
+        assert_eq!(detect_actual_format(&jpg), Some("JPEG"));
+        assert_eq!(
+            parse_header_color_info(&jpg).as_deref(),
+            Some("YCbCr · 8-bit (24 bpp)")
+        );
+
+        // QOI header: RGBA, sRGB
+        let mut qoi = Vec::new();
+        qoi.extend_from_slice(b"qoif");
+        qoi.extend_from_slice(&10u32.to_be_bytes());
+        qoi.extend_from_slice(&10u32.to_be_bytes());
+        qoi.push(4);
+        qoi.push(0);
+        assert_eq!(detect_actual_format(&qoi), Some("QOI"));
+        assert_eq!(
+            parse_header_color_info(&qoi).as_deref(),
+            Some("RGBA · 8-bit (32 bpp)")
+        );
+        assert_eq!(parse_header_color_space(&qoi).as_deref(), Some("sRGB"));
+
+        // SVG & JXL
+        assert_eq!(
+            detect_actual_format(br#"<svg xmlns="http://www.w3.org/2000/svg">"#),
+            Some("SVG")
+        );
+        assert_eq!(detect_actual_format(&[0xff, 0x0a, 0x00, 0x00]), Some("JXL"));
+        assert!(format_system_time_utc(std::time::UNIX_EPOCH).is_some());
+    }
+
+    #[test]
+    fn provenance_beyond_head_window_is_detected_for_non_png_files() {
+        let dir =
+            std::env::temp_dir().join(format!("viewrs-meta-provenance-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        // 溯源记录放在 600 KiB 偏移处，且文件尾部 2 MiB 为无关数据，
+        // 确保仅靠 256 KiB 首尾窗口无法命中，必须依赖 4 MiB 前缀扫描。
+        let prefix_padding = vec![0u8; 600 * 1024];
+        let suffix_padding = vec![0u8; 2 * 1024 * 1024];
+
+        let c2pa_path = dir.join("provenance-c2pa.jpg");
+        {
+            use std::io::Write as _;
+            let mut file = File::create(&c2pa_path).expect("create c2pa file");
+            file.write_all(&prefix_padding).expect("write padding");
+            let mut payload = Vec::new();
+            payload.extend_from_slice(b"jumdc2pa\0");
+            payload.extend_from_slice(b"c2pa.actions.v2");
+            payload.extend_from_slice(b"factionlc2pa.createddwhen\xc0t2026-05-07T00:00:00Z");
+            payload.extend_from_slice(b"msoftwareAgent\xa2dnameigpt-imagegversiongpre-2.0");
+            payload.extend_from_slice(
+                b"qdigitalSourceTypexFhttp://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia",
+            );
+            file.write_all(&payload).expect("write c2pa");
+            file.write_all(&suffix_padding).expect("write suffix");
+            file.flush().expect("flush c2pa file");
+        }
+        let mut c2pa_meta = ImageMetadata {
+            format_label: "JPEG".to_owned(),
+            ..ImageMetadata::default()
+        };
+        c2pa_meta.load_details(&c2pa_path);
+        let c2pa_ai = c2pa_meta.ai.expect("C2PA beyond 256 KiB head");
+        assert_eq!(c2pa_ai.source, "C2PA");
+        assert_eq!(
+            c2pa_ai.details,
+            vec![
+                (AiFieldKind::Model, "gpt-image pre-2.0".to_owned()),
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Time, "2026-05-07".to_owned()),
+            ]
+        );
+
+        let aigc_path = dir.join("provenance-aigc.jpg");
+        let raw = r#"{"Label":"1","ContentProducer":"ByteDance Doubao"}"#;
+        {
+            use std::io::Write as _;
+            let mut file = File::create(&aigc_path).expect("create aigc file");
+            file.write_all(&prefix_padding).expect("write padding");
+            file.write_all(raw.as_bytes()).expect("write aigc");
+            file.write_all(&suffix_padding).expect("write suffix");
+            file.flush().expect("flush aigc file");
+        }
+        let mut aigc_meta = ImageMetadata {
+            format_label: "JPEG".to_owned(),
+            ..ImageMetadata::default()
+        };
+        aigc_meta.load_details(&aigc_path);
+        let aigc_ai = aigc_meta.ai.expect("AIGC beyond 256 KiB head");
+        assert_eq!(aigc_ai.source, "AIGC");
+        assert_eq!(
+            aigc_ai.details,
+            vec![
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Service, "ByteDance Doubao".to_owned()),
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn formats_c2pa_timestamp_handles_multibyte_time_without_panic() {
+        assert_eq!(
+            format_c2pa_timestamp("2026-05-07T12:34:56Z"),
+            "2026-05-07 12:34"
+        );
+        assert_eq!(
+            format_c2pa_timestamp("2026-05-07T１２:３４:５６Z"),
+            "2026-05-07"
+        );
+        assert_eq!(format_c2pa_timestamp("2026-05-07T😀😀Z"), "2026-05-07");
+    }
+
+    #[test]
+    fn ignores_empty_c2pa_marker_and_detects_aigc_producer_aliases() {
+        assert!(parse_c2pa_ai_metadata(b"jumdc2pa\0c2pa.claim").is_none());
+
+        let snake = parse_aigc_bytes_metadata(br#"{"Label":"1","content_producer":"Alias Co"}"#)
+            .expect("parse content_producer alias");
+        assert_eq!(
+            snake.details,
+            vec![
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Service, "Alias Co".to_owned()),
+            ]
+        );
+
+        let lower = parse_aigc_bytes_metadata(br#"{"Label":"2","contentproducer":"Lower Co"}"#)
+            .expect("parse contentproducer alias");
+        assert_eq!(
+            lower.details,
+            vec![
+                (AiFieldKind::Type, "AI 合成媒体".to_owned()),
+                (AiFieldKind::Service, "Lower Co".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn png_color_space_ignores_text_chunks() {
+        let text_only = make_png_with_text(b"tEXt", b"Description\0Display P3 sRGB iCCP");
+        assert!(parse_header_color_space(&text_only).is_none());
+
+        let srgb = make_png_with_text(b"sRGB", &[0]);
+        assert_eq!(parse_header_color_space(&srgb).as_deref(), Some("sRGB"));
+
+        let iccp = make_png_with_text(b"iCCP", b"Display P3\0\0");
+        assert_eq!(
+            parse_header_color_space(&iccp).as_deref(),
+            Some("Display P3")
+        );
     }
 }
