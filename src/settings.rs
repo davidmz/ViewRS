@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::i18n::{LanguagePref, Locale};
+use crate::print::{
+    PaperSize, PrintColorMode, PrintDuplex, PrintFit, PrintMargin, PrintOrientation,
+};
 
 /// 可选的幻灯片自动切换间隔（秒）。
 pub const SLIDESHOW_INTERVAL_OPTIONS: &[u64] = &[1, 2, 3, 5, 8, 10];
@@ -513,6 +516,18 @@ pub struct AppSettings {
     pub saved_window_bounds: Option<SavedWindowBounds>,
     /// 启动后延迟 1 分钟静默自动检查更新。
     pub auto_check_updates: bool,
+    /// 记住的上次打印纸张规格。
+    pub print_paper: PaperSize,
+    /// 记住的上次打印方向。
+    pub print_orientation: PrintOrientation,
+    /// 记住的上次打印适配模式。
+    pub print_fit: PrintFit,
+    /// 记住的上次打印页边距。
+    pub print_margin: PrintMargin,
+    /// 记住的上次打印色彩模式。
+    pub print_color_mode: PrintColorMode,
+    /// 记住的上次双面打印模式。
+    pub print_duplex: PrintDuplex,
     /// 界面语言偏好（默认跟随系统）。
     pub language: LanguagePref,
 }
@@ -545,6 +560,12 @@ impl Default for AppSettings {
             startup_window_mode: StartupWindowMode::Remember,
             saved_window_bounds: None,
             auto_check_updates: true,
+            print_paper: PaperSize::A4,
+            print_orientation: PrintOrientation::Auto,
+            print_fit: PrintFit::Contain,
+            print_margin: PrintMargin::Normal,
+            print_color_mode: PrintColorMode::Auto,
+            print_duplex: PrintDuplex::Simplex,
             language: LanguagePref::Auto,
         }
     }
@@ -645,6 +666,12 @@ impl AppSettings {
              startup_window_mode={}\n\
              window_bounds={}\n\
              auto_check_updates={}\n\
+             print_paper={}\n\
+             print_orientation={}\n\
+             print_fit={}\n\
+             print_margin={}\n\
+             print_color_mode={}\n\
+             print_duplex={}\n\
              language={}\n",
             self.dark_theme,
             self.show_checkerboard,
@@ -671,6 +698,12 @@ impl AppSettings {
             self.startup_window_mode.as_key(),
             saved_bounds,
             self.auto_check_updates,
+            self.print_paper.as_key(),
+            self.print_orientation.as_key(),
+            self.print_fit.as_key(),
+            self.print_margin.as_key(),
+            self.print_color_mode.as_key(),
+            self.print_duplex.as_key(),
             self.language.as_key(),
         )
     }
@@ -838,6 +871,24 @@ impl AppSettings {
                     if let Ok(b) = val.parse::<bool>() {
                         s.auto_check_updates = b;
                     }
+                }
+                "print_paper" => {
+                    s.print_paper = PaperSize::from_key(val);
+                }
+                "print_orientation" => {
+                    s.print_orientation = PrintOrientation::from_key(val);
+                }
+                "print_fit" => {
+                    s.print_fit = PrintFit::from_key(val);
+                }
+                "print_margin" => {
+                    s.print_margin = PrintMargin::from_key(val);
+                }
+                "print_color_mode" => {
+                    s.print_color_mode = PrintColorMode::from_key(val);
+                }
+                "print_duplex" => {
+                    s.print_duplex = PrintDuplex::from_key(val);
                 }
                 "language" => {
                     if let Some(lang) = LanguagePref::from_key(val) {
@@ -1065,6 +1116,12 @@ mod tests {
                 maximized: false,
             }),
             auto_check_updates: false,
+            print_paper: PaperSize::A3,
+            print_orientation: PrintOrientation::Landscape,
+            print_fit: PrintFit::Cover,
+            print_margin: PrintMargin::None,
+            print_color_mode: PrintColorMode::Grayscale,
+            print_duplex: PrintDuplex::LongEdge,
             language: LanguagePref::JaJp,
         };
         let ini = custom.to_ini();
@@ -1141,12 +1198,18 @@ mod tests {
     #[test]
     fn invalid_values_fall_back_safely() {
         let parsed = AppSettings::from_ini(
-            "slideshow_interval_secs=999\nslideshow_fullscreen=notabool\nwheel_zoom_percent=1\nfilmstrip_count=99\nunknown=abc\n",
+            "slideshow_interval_secs=999\nslideshow_fullscreen=notabool\nwheel_zoom_percent=1\nfilmstrip_count=99\nprint_paper=bogus\nprint_orientation=bogus\nprint_fit=bogus\nprint_margin=bogus\nprint_color_mode=bogus\nprint_duplex=bogus\nunknown=abc\n",
         );
         assert_eq!(parsed.slideshow_interval_secs, 60);
         assert!(parsed.slideshow_fullscreen);
         assert_eq!(parsed.wheel_zoom_percent, 5);
         assert_eq!(parsed.filmstrip_count, 25);
+        assert_eq!(parsed.print_paper, PaperSize::A4);
+        assert_eq!(parsed.print_orientation, PrintOrientation::Auto);
+        assert_eq!(parsed.print_fit, PrintFit::Contain);
+        assert_eq!(parsed.print_margin, PrintMargin::Normal);
+        assert_eq!(parsed.print_color_mode, PrintColorMode::Auto);
+        assert_eq!(parsed.print_duplex, PrintDuplex::Simplex);
         assert!(parsed.dark_theme);
     }
 
