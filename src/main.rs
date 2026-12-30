@@ -27,8 +27,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, AsyncApp, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions, point, px, size,
+    App, AppContext, AsyncApp, Bounds, DisplayId, QuitMode, TitlebarOptions, WindowBounds,
+    WindowHandle, WindowOptions, point, px, size,
 };
 use gpui_platform::application;
 
@@ -40,39 +40,65 @@ fn resolve_startup_window_bounds(
     mode: StartupWindowMode,
     saved: Option<SavedWindowBounds>,
     cx: &App,
-) -> WindowBounds {
-    let default_bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
+) -> (WindowBounds, Option<DisplayId>) {
+    let displays = cx.displays();
+    let fallback_display = cx.primary_display().or_else(|| displays.first().cloned());
+    let default_bounds = if let Some(display) = fallback_display.as_ref() {
+        let work_area = effective_work_area(display.bounds(), display.visible_bounds());
+        center_size_in_work_area(size(px(1240.0), px(780.0)), work_area)
+    } else {
+        Bounds::centered(None, size(px(1240.0), px(780.0)), cx)
+    };
+    let fallback_display_id = fallback_display.as_ref().map(|d| d.id());
+
     match mode {
-        StartupWindowMode::Normal => WindowBounds::Windowed(default_bounds),
-        StartupWindowMode::Maximized => WindowBounds::Maximized(default_bounds),
-        StartupWindowMode::Fullscreen => WindowBounds::Fullscreen(default_bounds),
+        StartupWindowMode::Normal => (WindowBounds::Windowed(default_bounds), fallback_display_id),
+        StartupWindowMode::Maximized => {
+            (WindowBounds::Maximized(default_bounds), fallback_display_id)
+        }
+        StartupWindowMode::Fullscreen => (
+            WindowBounds::Fullscreen(default_bounds),
+            fallback_display_id,
+        ),
         StartupWindowMode::Remember => {
             let Some(saved) = saved else {
-                return WindowBounds::Windowed(default_bounds);
+                return (WindowBounds::Windowed(default_bounds), fallback_display_id);
             };
             let bounds = Bounds::new(
                 point(px(saved.x as f32), px(saved.y as f32)),
-                size(px(saved.w.max(320) as f32), px(saved.h.max(240) as f32)),
+                size(
+                    px(saved.w.max(WINDOW_MIN_WIDTH as u32) as f32),
+                    px(saved.h.max(WINDOW_MIN_HEIGHT as u32) as f32),
+                ),
             );
-            // 确保上次记录的窗口至少有 80×80 逻辑像素落在任一当前已连接显示器内，避免拔掉副屏后窗口跑到屏幕外。
-            let visible_on_any_display = cx.displays().iter().any(|d| {
-                let db = d.bounds();
-                let inter_l = f32::from(bounds.left()).max(f32::from(db.left()));
-                let inter_t = f32::from(bounds.top()).max(f32::from(db.top()));
-                let inter_r = f32::from(bounds.right()).min(f32::from(db.right()));
-                let inter_b = f32::from(bounds.bottom()).min(f32::from(db.bottom()));
-                (inter_r - inter_l) >= 80.0 && (inter_b - inter_t) >= 80.0
-            });
-            let safe_bounds = if visible_on_any_display {
-                bounds
-            } else {
-                default_bounds
-            };
-            if saved.maximized {
+            let display_rects: Vec<Bounds<gpui::Pixels>> =
+                displays.iter().map(|d| d.bounds()).collect();
+            let (safe_bounds, target_display_id) =
+                if let Some(idx) = pick_matching_display_index(bounds, &display_rects) {
+                    let target = &displays[idx];
+                    let work_area = effective_work_area(target.bounds(), target.visible_bounds());
+                    // 既保证尺寸不超过目标屏可见工作区，又保证整个窗口不越界或遮挡任务栏，
+                    // 同时其中心必然落在目标显示器内，不会触发 GPUI 回退。
+                    (
+                        clamp_bounds_to_work_area(bounds, work_area),
+                        Some(target.id()),
+                    )
+                } else if let Some(display) = fallback_display.as_ref() {
+                    // 原副屏已拔掉或坐标整体落出当前屏幕：保留记忆宽高并按主屏工作区收缩居中。
+                    let work_area = effective_work_area(display.bounds(), display.visible_bounds());
+                    (
+                        center_size_in_work_area(bounds.size, work_area),
+                        Some(display.id()),
+                    )
+                } else {
+                    (default_bounds, None)
+                };
+            let wb = if saved.maximized {
                 WindowBounds::Maximized(safe_bounds)
             } else {
                 WindowBounds::Windowed(safe_bounds)
-            }
+            };
+            (wb, target_display_id)
         }
     }
 }
@@ -205,14 +231,15 @@ fn main() {
         actions::register_keybindings(cx);
 
         let startup_settings = settings::load_settings();
-        let window_bounds = resolve_startup_window_bounds(
+        let (window_bounds, display_id) = resolve_startup_window_bounds(
             startup_settings.startup_window_mode,
             startup_settings.saved_window_bounds,
             cx,
         );
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
-            window_min_size: Some(size(px(320.0), px(240.0))),
+            display_id,
+            window_min_size: Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))),
             titlebar: Some(TitlebarOptions {
                 title: Some("ViewRS".into()),
                 appears_transparent: true,
