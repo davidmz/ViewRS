@@ -446,6 +446,7 @@ fn decode_file_with_limit(
                 decode_raster(path, &ext, proxy_max_edge).or(Err(jxl_err))
             }
         },
+        "avif" => decode_avif(path, proxy_max_edge),
         _ if raw_preview::is_raw_extension(&ext) => decode_raw_preview(path, &ext, proxy_max_edge),
         _ => decode_raster(path, &ext, proxy_max_edge),
     }
@@ -1794,6 +1795,230 @@ fn decode_svg(_path: &Path, _proxy_max_edge: Option<u32>) -> Result<DecodedImage
     })
 }
 
+/// 解码 AVIF 图片：优先走系统原生解码（Windows WIC / macOS ImageIO，零重型依赖、零 `unsafe`），
+/// 失败时自动回退至通用光栅解码器（兼容 `--features avif` 与伪装扩展名）。
+fn decode_avif(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, DecodeError> {
+    #[cfg(target_os = "windows")]
+    {
+        match decode_avif_windows_wic(path, proxy_max_edge) {
+            Ok(img) => Ok(img),
+            Err(wic_err) => {
+                if let Ok(img) = decode_raster(path, "avif", proxy_max_edge) {
+                    return Ok(img);
+                }
+                Err(DecodeError::OptionalDecoder {
+                    format: "AVIF",
+                    message: wic_err,
+                })
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        match decode_avif_macos_imageio(path, proxy_max_edge) {
+            Ok(img) => Ok(img),
+            Err(mac_err) => {
+                if let Ok(img) = decode_raster(path, "avif", proxy_max_edge) {
+                    return Ok(img);
+                }
+                Err(DecodeError::OptionalDecoder {
+                    format: "AVIF",
+                    message: mac_err,
+                })
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        decode_raster(path, "avif", proxy_max_edge)
+    }
+}
+
+/// Windows 端通过 WinRT `BitmapDecoder`（底层 WIC + 微软商店免费 `AV1 Video Extension`）零 `unsafe` 解码 AVIF。
+#[cfg(target_os = "windows")]
+fn decode_avif_windows_wic(
+    path: &Path,
+    proxy_max_edge: Option<u32>,
+) -> Result<DecodedImage, String> {
+    use windows::Graphics::Imaging::{
+        BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat,
+        BitmapTransform, ColorManagementMode, ExifOrientationMode,
+    };
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+
+    let raw_bytes = read_file_bounded(path, MAX_INPUT_FILE_BYTES)
+        .map_err(|e| format!("读取 AVIF 文件失败：{e}"))?;
+    if raw_bytes.is_empty() {
+        return Err("AVIF 文件为空".to_owned());
+    }
+
+    let stream = InMemoryRandomAccessStream::new().map_err(|e| format!("初始化内存流失败：{e}"))?;
+    let writer =
+        DataWriter::CreateDataWriter(&stream).map_err(|e| format!("创建数据写入器失败：{e}"))?;
+    writer
+        .WriteBytes(&raw_bytes)
+        .map_err(|e| format!("写入 AVIF 数据失败：{e}"))?;
+    let _ = writer
+        .StoreAsync()
+        .map_err(|e| format!("提交 AVIF 数据失败：{e}"))?
+        .join()
+        .map_err(|e| format!("写入 AVIF 流失败：{e}"))?;
+    let _ = writer
+        .FlushAsync()
+        .map_err(|e| format!("刷新 AVIF 流失败：{e}"))?
+        .join()
+        .map_err(|e| format!("刷新 AVIF 流失败：{e}"))?;
+    let _ = writer.DetachStream();
+    stream
+        .Seek(0)
+        .map_err(|e| format!("重置 AVIF 流位置失败：{e}"))?;
+
+    let decoder = BitmapDecoder::CreateAsync(&stream)
+        .map_err(|_| {
+            "无法调用系统 AVIF 解码器，请在 Microsoft Store 免费安装「AV1 Video Extension」后重试"
+                .to_owned()
+        })?
+        .join()
+        .map_err(|_| {
+            "未检测到可用的系统 AVIF 解码器，请在 Microsoft Store 免费安装「AV1 Video Extension」后重试"
+                .to_owned()
+        })?;
+
+    let orig_width = decoder
+        .OrientedPixelWidth()
+        .or_else(|_| decoder.PixelWidth())
+        .map_err(|e| format!("读取 AVIF 宽度失败：{e}"))?
+        .max(1);
+    let orig_height = decoder
+        .OrientedPixelHeight()
+        .or_else(|_| decoder.PixelHeight())
+        .map_err(|e| format!("读取 AVIF 高度失败：{e}"))?
+        .max(1);
+
+    let (dst_w, dst_h, is_proxy) = match proxy_max_edge {
+        Some(limit) => {
+            let (tw, th) = fit_display_dimensions(orig_width, orig_height, limit.max(1));
+            (
+                tw,
+                th,
+                (tw < orig_width || th < orig_height) && limit < MAX_GPU_TEXTURE_EDGE,
+            )
+        }
+        None => (orig_width, orig_height, false),
+    };
+
+    let transform = BitmapTransform::new().map_err(|e| format!("创建缩放变换失败：{e}"))?;
+    if dst_w != orig_width || dst_h != orig_height {
+        let _ = transform.SetScaledWidth(dst_w);
+        let _ = transform.SetScaledHeight(dst_h);
+        let _ = transform.SetInterpolationMode(BitmapInterpolationMode::Fant);
+    }
+
+    let pixel_data = decoder
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Bgra8,
+            BitmapAlphaMode::Premultiplied,
+            &transform,
+            ExifOrientationMode::RespectExifOrientation,
+            ColorManagementMode::ColorManageToSRgb,
+        )
+        .map_err(|e| format!("启动 AVIF 像素解码失败：{e}"))?
+        .join()
+        .map_err(|e| format!("AVIF 像素解码失败：{e}"))?;
+
+    let bytes = pixel_data
+        .DetachPixelData()
+        .map_err(|e| format!("提取 AVIF 像素数据失败：{e}"))?;
+    let expected = (dst_w as usize)
+        .saturating_mul(dst_h as usize)
+        .saturating_mul(4);
+    let bgra = bytes.to_vec();
+    if bgra.len() < expected {
+        return Err("AVIF 解码输出像素缓冲长度不足".to_owned());
+    }
+    let img = RgbaImage::from_raw(dst_w, dst_h, bgra)
+        .ok_or_else(|| "AVIF 像素缓冲尺寸不匹配".to_owned())?;
+    let render_image = Arc::new(RenderImage::new(smallvec![Frame::new(img)]));
+
+    Ok(DecodedImage {
+        render_image,
+        width: dst_w,
+        height: dst_h,
+        orig_width,
+        orig_height,
+        is_proxy,
+        format_label: "AVIF".to_owned(),
+        animation: None,
+        strips: None,
+    })
+}
+
+/// macOS 端通过系统自带 Swift + AppKit / ImageIO（macOS 13+ 原生支持 AVIF）解码至临时 PNG。
+#[cfg(target_os = "macos")]
+fn decode_avif_macos_imageio(
+    path: &Path,
+    proxy_max_edge: Option<u32>,
+) -> Result<DecodedImage, String> {
+    use std::process::Command;
+
+    let file_len = fs::metadata(path)
+        .map_err(|e| format!("读取 AVIF 文件信息失败：{e}"))?
+        .len();
+    if file_len > MAX_INPUT_FILE_BYTES {
+        return Err(format!(
+            "AVIF 文件过大（{file_len} 字节，上限 {MAX_INPUT_FILE_BYTES} 字节）"
+        ));
+    }
+
+    let temp_path = std::env::temp_dir().join(format!(
+        "viewrs_avif_{}_{}.png",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+
+    const SWIFT_SCRIPT: &str = r#"
+import Foundation
+import AppKit
+
+let src = CommandLine.arguments[1]
+let dst = CommandLine.arguments[2]
+guard let img = NSImage(contentsOfFile: src),
+      let tiff = img.tiffRepresentation,
+      let rep = NSBitmapImageRep(data: tiff),
+      let png = rep.representation(using: .png, properties: [:]) else {
+    fputs("Failed to decode AVIF via ImageIO\n", stderr)
+    exit(1)
+}
+try png.write(to: URL(fileURLWithPath: dst))
+"#;
+
+    let src_str = path.to_str().ok_or_else(|| "AVIF 路径无效".to_owned())?;
+    let dst_str = temp_path
+        .to_str()
+        .ok_or_else(|| "临时输出路径无效".to_owned())?;
+    let output = Command::new("/usr/bin/swift")
+        .args(["-e", SWIFT_SCRIPT, src_str, dst_str])
+        .output()
+        .map_err(|e| format!("调用 macOS ImageIO 解码 AVIF 失败：{e}"))?;
+
+    if !output.status.success() {
+        let _ = fs::remove_file(&temp_path);
+        return Err("macOS ImageIO 无法解码该 AVIF 文件（需要 macOS 13+）".to_owned());
+    }
+
+    let res = decode_raster(&temp_path, "png", proxy_max_edge).map(|mut d| {
+        d.format_label = "AVIF".to_owned();
+        d
+    });
+    let _ = fs::remove_file(&temp_path);
+    res.map_err(|e| e.to_string())
+}
+
 #[cfg(feature = "jxl")]
 fn decode_jxl(path: &Path, proxy_max_edge: Option<u32>) -> Result<DecodedImage, DecodeError> {
     let image =
@@ -3056,5 +3281,26 @@ mod tests {
             strip_min <= 20,
             "expected crisp stripped stroke, got {strip_min}"
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_wic_decodes_in_memory_image_stream() {
+        let dir = std::env::temp_dir().join(format!("viewrs_wic_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("sample.avif");
+        let img = RgbaImage::from_pixel(32, 24, image::Rgba([40, 120, 220, 255]));
+        img.save_with_format(&path, ImageFormat::Png)
+            .expect("write sample image");
+        let decoded = decode_avif_windows_wic(&path, Some(DISPLAY_PROXY_MAX_EDGE))
+            .expect("WIC BitmapDecoder should decode valid image stream");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!((decoded.width, decoded.height), (32, 24));
+        assert_eq!(decoded.format_label, "AVIF");
+        let out = decoded.to_rgba_image();
+        let px = out.get_pixel(8, 8);
+        assert!((i16::from(px[0]) - 40).abs() <= 2);
+        assert!((i16::from(px[1]) - 120).abs() <= 2);
+        assert!((i16::from(px[2]) - 220).abs() <= 2);
     }
 }

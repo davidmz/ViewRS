@@ -35,7 +35,7 @@ fn is_supported_ext_str(ext: &str) -> bool {
     if ext.eq_ignore_ascii_case("jxl") {
         return true;
     }
-    #[cfg(feature = "avif")]
+    #[cfg(any(feature = "avif", target_os = "windows", target_os = "macos"))]
     if ext.eq_ignore_ascii_case("avif") {
         return true;
     }
@@ -82,7 +82,7 @@ pub fn supported_extensions() -> Vec<&'static str> {
     {
         exts.push("jxl");
     }
-    #[cfg(feature = "avif")]
+    #[cfg(any(feature = "avif", target_os = "windows", target_os = "macos"))]
     {
         exts.push("avif");
     }
