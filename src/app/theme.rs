@@ -107,6 +107,21 @@ pub(super) enum CropDragMode {
         start_y: f32,
         orig: CropRect,
     },
+    Resize {
+        start_x: f32,
+        start_y: f32,
+        orig: CropRect,
+        left: bool,
+        right: bool,
+        top: bool,
+        bottom: bool,
+    },
+    Pan {
+        start_x: f32,
+        start_y: f32,
+        orig_pan_x: f32,
+        orig_pan_y: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
