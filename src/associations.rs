@@ -14,6 +14,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::i18n::Locale;
+use crate::raw_preview;
 use crate::scanner;
 use crate::settings;
 
@@ -95,6 +96,36 @@ pub fn all_supported_extensions() -> BTreeSet<String> {
         .collect()
 }
 
+/// 相机 RAW 扩展名到格式标签映射（静态字符串，与 `RAW_EXTENSIONS` 一一对应）。
+fn raw_format_label(ext: &str) -> &'static str {
+    match ext {
+        "cr2" => "CR2",
+        "cr3" => "CR3",
+        "crw" => "CRW",
+        "nef" => "NEF",
+        "nrw" => "NRW",
+        "arw" => "ARW",
+        "sr2" => "SR2",
+        "srf" => "SRF",
+        "dng" => "DNG",
+        "raf" => "RAF",
+        "orf" => "ORF",
+        "rw2" => "RW2",
+        "pef" => "PEF",
+        "srw" => "SRW",
+        "x3f" => "X3F",
+        "mrw" => "MRW",
+        "erf" => "ERF",
+        "kdc" => "KDC",
+        "dcr" => "DCR",
+        "iiq" => "IIQ",
+        "3fr" => "3FR",
+        "rwl" => "RWL",
+        "gpr" => "GPR",
+        _ => "RAW",
+    }
+}
+
 /// 扩展名到面向用户的格式名称映射。
 #[must_use]
 pub fn format_label_for(ext: &str) -> &'static str {
@@ -112,6 +143,8 @@ pub fn format_label_for(ext: &str) -> &'static str {
         "svg" | "svgz" => "SVG",
         "jxl" => "JPEG XL",
         "avif" => "AVIF",
+        // 相机 RAW：标签直接用扩展名大写（CR3 / NEF / ARW / DNG 等）。
+        ext if raw_preview::is_raw_extension(ext) => raw_format_label(ext),
         _ => "图像",
     }
 }
@@ -138,6 +171,31 @@ pub fn mime_for_ext(ext: &str) -> &'static str {
         "svgz" => "image/svg+xml-compressed",
         "jxl" => "image/jxl",
         "avif" => "image/avif",
+        // 相机 RAW 的 freedesktop 标准 MIME 类型（Linux xdg-mime 用）。
+        "cr2" => "image/x-canon-cr2",
+        "cr3" => "image/x-canon-cr3",
+        "crw" => "image/x-canon-crw",
+        "nef" => "image/x-nikon-nef",
+        "nrw" => "image/x-nikon-nrw",
+        "arw" => "image/x-sony-arw",
+        "sr2" => "image/x-sony-sr2",
+        "srf" => "image/x-sony-srf",
+        "dng" => "image/x-adobe-dng",
+        "raf" => "image/x-fuji-raf",
+        "orf" => "image/x-olympus-orf",
+        "rw2" => "image/x-panasonic-rw2",
+        "pef" => "image/x-pentax-pef",
+        "srw" => "image/x-samsung-srw",
+        "x3f" => "image/x-sigma-x3f",
+        "mrw" => "image/x-minolta-mrw",
+        "erf" => "image/x-epson-erf",
+        "kdc" => "image/x-kodak-kdc",
+        "dcr" => "image/x-kodak-dcr",
+        "iiq" => "image/x-phaseone-iiq",
+        "3fr" => "image/x-hasselblad-3fr",
+        "rwl" => "image/x-panasonic-rw2",
+        "gpr" => "image/x-gopro-gpr",
+        "raw" => "image/x-panasonic-raw",
         _ => "application/octet-stream",
     }
 }

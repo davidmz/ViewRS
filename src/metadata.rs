@@ -12,6 +12,7 @@ use exif::{Exif, In, Reader, Tag, Value};
 use flate2::read::ZlibDecoder;
 
 use crate::i18n::Locale;
+use crate::raw_preview;
 
 /// 解压 PNG `zTXt` / 压缩 `iTXt` 的累计字节上限（8 MiB，跨所有文本块防压缩炸弹）。
 const MAX_DECOMPRESSED_TEXT_BYTES: usize = 8 * 1024 * 1024;
@@ -927,13 +928,42 @@ fn read_exif(path: &Path) -> Option<Exif> {
     // 改为仅读取前 2 MiB 头部解析 EXIF，避免打开信息面板时瞬间吃爆数 GB 内存。
     let file = File::open(path).ok()?;
     let file_len = file.metadata().ok().map_or(0, |m| m.len());
-    if file_len > 64 * 1024 * 1024 {
+    let container_exif = if file_len > 64 * 1024 * 1024 {
         let prefix = read_file_prefix(path, 2 * 1024 * 1024).ok()?;
         let mut cursor = std::io::Cursor::new(prefix);
-        return Reader::new().read_from_container(&mut cursor).ok();
+        Reader::new().read_from_container(&mut cursor).ok()
+    } else {
+        let mut reader = BufReader::new(file);
+        Reader::new().read_from_container(&mut reader).ok()
+    };
+    if container_exif.is_some() {
+        return container_exif;
     }
-    let mut reader = BufReader::new(file);
-    Reader::new().read_from_container(&mut reader).ok()
+    // 相机 RAW 兜底：RAF / CR3 等容器 kamadak-exif 无法直接解析时，
+    // 改读内嵌 JPEG 预览图自身的 EXIF（相机 / 镜头 / 拍摄参数多在其中）。
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    const MAX_RAW_EXIF_BYTES: u64 = 256 * 1024 * 1024;
+    if raw_preview::is_raw_extension(ext) && file_len <= MAX_RAW_EXIF_BYTES {
+        let raw_file = File::open(path).ok()?;
+        let mut bytes = Vec::new();
+        raw_file
+            .take(MAX_RAW_EXIF_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() as u64 > MAX_RAW_EXIF_BYTES {
+            return None;
+        }
+        for preview in raw_preview::find_embedded_jpegs(&bytes) {
+            let mut cursor = std::io::Cursor::new(&bytes[preview.start..preview.end]);
+            if let Ok(exif) = Reader::new().read_from_container(&mut cursor) {
+                return Some(exif);
+            }
+        }
+    }
+    None
 }
 
 fn exif_text(exif: &Exif, tag: Tag) -> Option<String> {

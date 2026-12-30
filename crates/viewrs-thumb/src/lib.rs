@@ -1,10 +1,12 @@
 //! ViewRS Windows Shell `IThumbnailProvider` COM 扩展 DLL。
 //!
 //! 仅对系统默认缺少缩略图（或无法处理超大 TIFF）的扩展名注册到 `HKCU\Software\Classes`：
-//! `.tga`, `.pnm`, `.ppm`, `.pgm`, `.pbm`, `.qoi`, `.jxl`, `.svgz`, `.tif`, `.tiff`, `.ico`。
+//! `.tga`, `.pnm`, `.ppm`, `.pgm`, `.pbm`, `.qoi`, `.jxl`, `.svgz`, `.tif`, `.tiff`, `.ico`
+//! 与相机 RAW（`.cr2` / `.cr3` / `.nef` / `.arw` / `.dng` / `.raf` 等，提取内嵌预览图）。
 //! 默认由 Windows 在独立 `dllhost.exe` 沙箱进程中加载，不会影响 `explorer.exe` 稳定性。
 
 pub mod decode;
+pub mod raw_preview;
 pub mod tiff_stream;
 
 #[cfg(windows)]
@@ -53,6 +55,9 @@ mod com {
     /// 仅注册系统默认无缩略图或需接管超大文件的扩展名，不抢原生 `.jpg/.png/.webp/.gif/.bmp`。
     const TARGET_EXTENSIONS: &[&str] = &[
         ".tga", ".pnm", ".ppm", ".pgm", ".pbm", ".qoi", ".jxl", ".svgz", ".tif", ".tiff", ".ico",
+        ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".sr2", ".srf", ".dng", ".raf", ".orf",
+        ".rw2", ".pef", ".srw", ".x3f", ".mrw", ".erf", ".kdc", ".dcr", ".iiq", ".3fr", ".rwl",
+        ".gpr", ".raw",
     ];
 
     static DLL_MODULE: AtomicUsize = AtomicUsize::new(0);

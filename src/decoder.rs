@@ -21,6 +21,8 @@ use image::{
 use smallvec::smallvec;
 use thiserror::Error;
 
+use crate::raw_preview;
+
 /// 单张动图最多保留的帧数上限，防止异常大文件耗尽内存。
 pub const MAX_ANIM_FRAMES: usize = 300;
 /// 单张动图允许占用的渲染帧内存上限（128 MiB）。
@@ -444,6 +446,7 @@ fn decode_file_with_limit(
                 decode_raster(path, &ext, proxy_max_edge).or(Err(jxl_err))
             }
         },
+        _ if raw_preview::is_raw_extension(&ext) => decode_raw_preview(path, &ext, proxy_max_edge),
         _ => decode_raster(path, &ext, proxy_max_edge),
     }
 }
@@ -1150,35 +1153,157 @@ fn decode_raster(
     }
 
     let raw_bytes = read_file_bounded(path, MAX_INPUT_FILE_BYTES)?;
-    let guessed = image::guess_format(&raw_bytes).ok();
+    let pixels = decode_raster_pixels(&raw_bytes, ext, proxy_max_edge, None, None)?;
+    // 像素已解码完成，立即释放压缩输入缓冲，避免缩放 / 方向纠偏 / GPU 渲染缓冲构建期间继续占用最多 256 MiB。
+    drop(raw_bytes);
+    Ok(finalize_raster_pixels(pixels, proxy_max_edge))
+}
+
+/// 相机 RAW 解码：提取容器内最大的一张内嵌 JPEG 预览图，
+/// 复用既有 JPEG 管线（DCT 缩解、显示代理、EXIF 方向纠偏）。
+///
+/// 不做去马赛克：佳能 / 尼康 / 索尼新机型 / DNG 多为全尺寸预览，
+/// 富士 / OM / 松下等为 1616~4416px 级预览，均可秒开浏览；
+/// 格式标签保留 RAW 扩展名（如 `CR3`），让用户明确当前看的是预览图。
+fn decode_raw_preview(
+    path: &Path,
+    ext: &str,
+    proxy_max_edge: Option<u32>,
+) -> Result<DecodedImage, DecodeError> {
+    let file_len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if file_len > STREAM_READ_FILE_THRESHOLD_BYTES {
+        return Err(DecodeError::Io(std::io::Error::other(format!(
+            "RAW 文件体积过大（{:.0} MiB），暂不支持整图载入此格式",
+            file_len as f64 / (1024.0 * 1024.0)
+        ))));
+    }
+    let raw_bytes = read_file_bounded(path, MAX_INPUT_FILE_BYTES)?;
+    let candidates = raw_preview::order_candidates_for_limit(
+        raw_preview::find_embedded_jpegs(&raw_bytes),
+        proxy_max_edge,
+    );
+    if candidates.is_empty() {
+        return Err(DecodeError::Io(std::io::Error::other(format!(
+            "该 {} 文件内未找到可显示的内嵌 JPEG 预览图",
+            ext.to_ascii_uppercase()
+        ))));
+    }
+    // 方向纠偏优先级：容器 IFD0 / CR3 CMT1 > 预览图自身 EXIF。
+    // 预览图多按传感器方向存储且自身不带方向标签，容器方向才是权威来源；
+    // 容器方向为 1 时同样是权威结果，不能再回退到预览图 EXIF。
+    let container_orientation = raw_preview::container_orientation(&raw_bytes);
+    let format_label = ext.to_ascii_uppercase();
+
+    let mut last_err: Option<DecodeError> = None;
+    for candidate in &candidates {
+        let preview = &raw_bytes[candidate.start..candidate.end];
+        let orientation = container_orientation
+            .or_else(|| raw_preview::preview_exif_orientation(preview))
+            .or_else(|| read_exif_orientation_bytes(preview))
+            .unwrap_or(1);
+        match decode_raster_bytes(
+            preview,
+            "jpg",
+            proxy_max_edge,
+            Some(format_label.clone()),
+            Some(orientation),
+        ) {
+            Ok(img) => return Ok(img),
+            // 最大预览损坏时回退到次大预览 / EXIF 缩略图，不直接报错。
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err
+        .unwrap_or_else(|| DecodeError::Io(std::io::Error::other("RAW 内嵌预览图解码失败"))))
+}
+
+/// 从内存字节流解码光栅图片（`decode_raster` 与 RAW 预览提取共用）。
+///
+/// `format_label_override` / `orientation_override` 供 RAW 预览使用：
+/// 标签显示为 RAW 扩展名而非 JPEG，方向以容器 IFD0 为准。
+fn decode_raster_bytes(
+    raw_bytes: &[u8],
+    ext: &str,
+    proxy_max_edge: Option<u32>,
+    format_label_override: Option<String>,
+    orientation_override: Option<u16>,
+) -> Result<DecodedImage, DecodeError> {
+    let pixels = decode_raster_pixels(
+        raw_bytes,
+        ext,
+        proxy_max_edge,
+        format_label_override,
+        orientation_override,
+    )?;
+    Ok(finalize_raster_pixels(pixels, proxy_max_edge))
+}
+
+/// `decode_raster_pixels` 的输出：像素已解码完成，调用方可在终结（缩放 / 方向纠偏 /
+/// GPU 渲染缓冲构建）前释放压缩输入缓冲。
+enum DecodedRasterPixels {
+    /// 动图已在解码阶段完成帧渲染，无需后续终结。
+    Finished(DecodedImage),
+    /// 超大 JPEG 已通过 DCT 缩解得到缩小后的 RGB 像素。
+    Scaled {
+        scaled_rgb: RgbImage,
+        orig_raw_w: u32,
+        orig_raw_h: u32,
+        limit: u32,
+        orientation: u16,
+        format_label: String,
+    },
+    /// 常规静态图解码结果，等待缩放、方向纠偏与渲染缓冲构建。
+    Image {
+        decoded: DynamicImage,
+        orientation: u16,
+        format_label: String,
+        swaps_dims: bool,
+    },
+}
+
+/// 仅负责解码像素，不触碰缩放 / 方向纠偏 / GPU 渲染缓冲。
+fn decode_raster_pixels(
+    raw_bytes: &[u8],
+    ext: &str,
+    proxy_max_edge: Option<u32>,
+    format_label_override: Option<String>,
+    orientation_override: Option<u16>,
+) -> Result<DecodedRasterPixels, DecodeError> {
+    let guessed = image::guess_format(raw_bytes).ok();
 
     if guessed == Some(ImageFormat::Gif)
-        && let Some(animated) = try_decode_gif_animation(&raw_bytes)
+        && let Some(animated) = try_decode_gif_animation(raw_bytes)
     {
-        return Ok(animated);
+        return Ok(DecodedRasterPixels::Finished(animated));
     }
     if guessed == Some(ImageFormat::WebP)
-        && let Some(animated) = try_decode_webp_animation(&raw_bytes)
+        && let Some(animated) = try_decode_webp_animation(raw_bytes)
     {
-        return Ok(animated);
+        return Ok(DecodedRasterPixels::Finished(animated));
     }
 
     // 直接从已读入内存的字节流解析 EXIF 方向，避免第二次打开与读取磁盘文件。
-    let orientation = if matches!(
+    let orientation = if let Some(orientation) = orientation_override {
+        orientation
+    } else if matches!(
         guessed,
         Some(ImageFormat::Jpeg | ImageFormat::Tiff | ImageFormat::WebP | ImageFormat::Png) | None
     ) {
-        read_exif_orientation_bytes(&raw_bytes).unwrap_or(1)
+        read_exif_orientation_bytes(raw_bytes).unwrap_or(1)
     } else {
         1
     };
 
-    let format_label = match (guessed, ext) {
-        (Some(image::ImageFormat::Jpeg), "jpg") => "JPG".to_owned(),
-        (Some(image::ImageFormat::Tiff), "tif") => "TIF".to_owned(),
-        (Some(f), _) => format!("{f:?}").to_ascii_uppercase(),
-        (None, "") => "UNKNOWN".to_owned(),
-        (None, e) => e.to_ascii_uppercase(),
+    let format_label = if let Some(label) = format_label_override {
+        label
+    } else {
+        match (guessed, ext) {
+            (Some(image::ImageFormat::Jpeg), "jpg") => "JPG".to_owned(),
+            (Some(image::ImageFormat::Tiff), "tif") => "TIF".to_owned(),
+            (Some(f), _) => format!("{f:?}").to_ascii_uppercase(),
+            (None, "") => "UNKNOWN".to_owned(),
+            (None, e) => e.to_ascii_uppercase(),
+        }
     };
 
     let is_jpeg =
@@ -1190,42 +1315,79 @@ fn decode_raster(
     if is_jpeg
         && let Some(limit) = proxy_max_edge
         && let Some((scaled_rgb, orig_raw_w, orig_raw_h)) =
-            try_decode_huge_jpeg_scaled(&raw_bytes, limit, false)
+            try_decode_huge_jpeg_scaled(raw_bytes, limit, false)
     {
-        drop(raw_bytes);
-        return Ok(finalize_scaled_rgb(
+        return Ok(DecodedRasterPixels::Scaled {
             scaled_rgb,
             orig_raw_w,
             orig_raw_h,
             limit,
             orientation,
             format_label,
-        ));
+        });
     }
 
-    let decoded = match decode_dynamic_from_bytes(&raw_bytes, guessed, ext) {
+    let decoded = match decode_dynamic_from_bytes(raw_bytes, guessed, ext) {
         Ok(img) => img,
         Err(err) => {
             // 兜底：若常规 JPEG 解码意外命中内存限制且允许缩放，再尝试强制 DCT 缩解。
             if is_jpeg
                 && let Some(limit) = proxy_max_edge
                 && let Some((scaled_rgb, orig_raw_w, orig_raw_h)) =
-                    try_decode_huge_jpeg_scaled(&raw_bytes, limit, true)
+                    try_decode_huge_jpeg_scaled(raw_bytes, limit, true)
             {
-                drop(raw_bytes);
-                return Ok(finalize_scaled_rgb(
+                return Ok(DecodedRasterPixels::Scaled {
                     scaled_rgb,
                     orig_raw_w,
                     orig_raw_h,
                     limit,
                     orientation,
                     format_label,
-                ));
+                });
             }
             return Err(err);
         }
     };
-    drop(raw_bytes);
+
+    Ok(DecodedRasterPixels::Image {
+        decoded,
+        orientation,
+        format_label,
+        swaps_dims,
+    })
+}
+
+/// 完成缩放、方向纠偏与 GPU 渲染缓冲构建。
+fn finalize_raster_pixels(
+    pixels: DecodedRasterPixels,
+    proxy_max_edge: Option<u32>,
+) -> DecodedImage {
+    let (decoded, orientation, format_label, swaps_dims) = match pixels {
+        DecodedRasterPixels::Finished(img) => return img,
+        DecodedRasterPixels::Scaled {
+            scaled_rgb,
+            orig_raw_w,
+            orig_raw_h,
+            limit,
+            orientation,
+            format_label,
+        } => {
+            return finalize_scaled_rgb(
+                scaled_rgb,
+                orig_raw_w,
+                orig_raw_h,
+                limit,
+                orientation,
+                format_label,
+            );
+        }
+        DecodedRasterPixels::Image {
+            decoded,
+            orientation,
+            format_label,
+            swaps_dims,
+        } => (decoded, orientation, format_label, swaps_dims),
+    };
 
     let (raw_w, raw_h) = (decoded.width(), decoded.height());
     let (orig_width, orig_height) = if swaps_dims {
@@ -1255,7 +1417,7 @@ fn decode_raster(
             drop(overview_rgb);
             let strips = build_strips_from_rgb(&oriented, STRIP_TILE_EDGE);
             drop(oriented);
-            return Ok(DecodedImage {
+            return DecodedImage {
                 render_image,
                 width: ov_w,
                 height: ov_h,
@@ -1265,7 +1427,7 @@ fn decode_raster(
                 format_label,
                 animation: None,
                 strips: Some(Arc::new(strips)),
-            });
+            };
         }
 
         let (work_rgb, is_proxy) = match proxy_max_edge {
@@ -1284,7 +1446,7 @@ fn decode_raster(
         let oriented = apply_exif_orientation_rgb(work_rgb, orientation);
         let (width, height) = (oriented.width(), oriented.height());
         let render_image = build_render_image_from_rgb(&oriented);
-        return Ok(DecodedImage {
+        return DecodedImage {
             render_image,
             width,
             height,
@@ -1294,7 +1456,7 @@ fn decode_raster(
             format_label,
             animation: None,
             strips: None,
-        });
+        };
     }
 
     // 含透明通道或其余色彩类型：同样先 SIMD 缩放 U8x4，再在小尺寸上应用 EXIF 方向。
@@ -1314,7 +1476,7 @@ fn decode_raster(
         let render_image = build_render_image_owned(overview_rgba);
         let strips = build_strips_from_rgba(&oriented, STRIP_TILE_EDGE);
         drop(oriented);
-        return Ok(DecodedImage {
+        return DecodedImage {
             render_image,
             width: ov_w,
             height: ov_h,
@@ -1324,7 +1486,7 @@ fn decode_raster(
             format_label,
             animation: None,
             strips: Some(Arc::new(strips)),
-        });
+        };
     }
 
     let (work_rgba, is_proxy) = match proxy_max_edge {
@@ -1343,7 +1505,7 @@ fn decode_raster(
     let oriented = apply_exif_orientation_rgba(work_rgba, orientation);
     let (width, height) = (oriented.width(), oriented.height());
     let render_image = build_render_image_owned(oriented);
-    Ok(DecodedImage {
+    DecodedImage {
         render_image,
         width,
         height,
@@ -1353,7 +1515,7 @@ fn decode_raster(
         format_label,
         animation: None,
         strips: None,
-    })
+    }
 }
 
 fn finalize_scaled_rgb(
@@ -2659,6 +2821,61 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert_eq!((img.orig_width, img.orig_height), (32, 32));
         assert_eq!(img.format_label, "ICO");
+    }
+
+    #[test]
+    fn decodes_raw_via_largest_embedded_jpeg_preview_with_orientation() {
+        // 合成 CR2：TIFF 头（IFD0 含 Orientation=6）+ 小缩略图 + 大预览图。
+        let thumb = RgbImage::from_pixel(160, 120, image::Rgb([200, 40, 20]));
+        let mut thumb_jpeg = Vec::new();
+        DynamicImage::ImageRgb8(thumb)
+            .write_to(&mut Cursor::new(&mut thumb_jpeg), ImageFormat::Jpeg)
+            .expect("encode thumb jpeg");
+        let preview = RgbImage::from_pixel(640, 480, image::Rgb([20, 120, 220]));
+        let mut preview_jpeg = Vec::new();
+        DynamicImage::ImageRgb8(preview)
+            .write_to(&mut Cursor::new(&mut preview_jpeg), ImageFormat::Jpeg)
+            .expect("encode preview jpeg");
+
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"II*\0");
+        raw.extend_from_slice(&8u32.to_le_bytes());
+        raw.extend_from_slice(&1u16.to_le_bytes());
+        raw.extend_from_slice(&0x0112u16.to_le_bytes());
+        raw.extend_from_slice(&3u16.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&6u16.to_le_bytes());
+        raw.extend_from_slice(&[0, 0]);
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&[0xaa; 2048]);
+        raw.extend_from_slice(&thumb_jpeg);
+        raw.extend_from_slice(&[0xbb; 8192]);
+        raw.extend_from_slice(&preview_jpeg);
+
+        let dir = std::env::temp_dir().join(format!("viewrs-raw-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("sample.CR2");
+        fs::write(&path, &raw).expect("write synthetic cr2");
+        let img = decode_file_full(&path).expect("decode raw preview");
+        let thumb_img = decode_thumbnail_file(&path, 160).expect("raw thumbnail");
+        let _ = fs::remove_dir_all(&dir);
+
+        // 选中 640x480 大预览而非 160x120 缩略图，Orientation=6 旋转为竖幅。
+        assert_eq!(img.format_label, "CR2");
+        assert_eq!((img.orig_width, img.orig_height), (480, 640));
+        assert_eq!((img.width, img.height), (480, 640));
+        assert!(thumb_img.as_bytes(0).is_some_and(|b| !b.is_empty()));
+    }
+
+    #[test]
+    fn raw_without_embedded_preview_reports_clear_error() {
+        let dir = std::env::temp_dir().join(format!("viewrs-raw-empty-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("empty.nef");
+        fs::write(&path, [0xaa; 4096]).expect("write empty nef");
+        let err = decode_file(&path).expect_err("no preview should error");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(err.to_string().contains("内嵌 JPEG 预览图"), "{err}");
     }
 
     #[test]

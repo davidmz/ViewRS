@@ -14,6 +14,22 @@ use crate::i18n::Locale;
 use crate::metadata::open_map_url;
 use crate::updater;
 
+/// 切换全部相机 RAW 扩展名的勾选状态：已全选时全部取消，否则全部选中。
+fn toggle_all_raw_associations(this: &mut ViewRsApp) {
+    let all_checked = crate::raw_preview::RAW_EXTENSIONS
+        .iter()
+        .all(|ext| this.assoc_selected.contains(*ext));
+    if all_checked {
+        for ext in crate::raw_preview::RAW_EXTENSIONS {
+            this.assoc_selected.remove(*ext);
+        }
+    } else {
+        for ext in crate::raw_preview::RAW_EXTENSIONS {
+            this.assoc_selected.insert((*ext).to_owned());
+        }
+    }
+}
+
 impl ViewRsApp {
     pub(super) fn render_settings_assoc_tab(
         &self,
@@ -78,7 +94,11 @@ impl ViewRsApp {
                     )),
             );
         } else {
-            for (idx, item) in self.assoc_items.iter().enumerate() {
+            let (raw_items, regular_items): (Vec<_>, Vec<_>) = self
+                .assoc_items
+                .iter()
+                .partition(|item| crate::raw_preview::is_raw_extension(item.ext));
+            for (idx, item) in regular_items.iter().enumerate() {
                 if idx > 0 {
                     assoc_rows = assoc_rows.child(cell_divider());
                 }
@@ -244,6 +264,251 @@ impl ViewRsApp {
                                 .child(toggle_knob),
                         ),
                 );
+            }
+
+            if !raw_items.is_empty() {
+                if !regular_items.is_empty() {
+                    assoc_rows = assoc_rows.child(cell_divider());
+                }
+                let raw_total = raw_items.len();
+                let raw_selected_count = raw_items
+                    .iter()
+                    .filter(|item| self.assoc_selected.contains(item.ext))
+                    .count();
+                let raw_all_checked = raw_selected_count == raw_total;
+                let raw_any_checked = raw_selected_count > 0;
+                let raw_subtitle = if raw_any_checked && !raw_all_checked {
+                    format!("{raw_selected_count} / {raw_total}")
+                } else {
+                    match locale {
+                        Locale::ZhCn => format!("{raw_total} 种格式"),
+                        Locale::ZhTw => format!("{raw_total} 種格式"),
+                        Locale::EnUs => format!("{raw_total} formats"),
+                        Locale::JaJp => format!("{raw_total} 形式"),
+                        Locale::RuRu => {
+                            let word = match (raw_total % 10, raw_total % 100) {
+                                (1, x) if x != 11 => "формат",
+                                (2..=4, x) if !(12..=14).contains(&x) => "формата",
+                                _ => "форматов",
+                            };
+                            format!("{raw_total} {word}")
+                        }
+                    }
+                };
+                let (raw_icon_path, _, _) = assoc_icon_style("raw", self.theme, palette);
+                let raw_toggle_label = if self.assoc_raw_expanded {
+                    locale.pick(
+                        "收起 RAW ▴",
+                        "收起 RAW ▴",
+                        "Hide RAW ▴",
+                        "RAW を閉じる ▴",
+                        "Скрыть RAW ▴",
+                    )
+                } else {
+                    locale.pick(
+                        "RAW 明细 ▾",
+                        "RAW 明細 ▾",
+                        "RAW details ▾",
+                        "RAW 詳細 ▾",
+                        "Форматы RAW ▾",
+                    )
+                };
+                let raw_switch = settings_switch_pill(
+                    "assoc-raw-switch",
+                    raw_all_checked,
+                    palette,
+                    primary_fg,
+                    |this, _, cx| {
+                        toggle_all_raw_associations(this);
+                        cx.notify();
+                    },
+                    cx,
+                );
+                let raw_group_row = div()
+                    .id("assoc-raw-group")
+                    .h(px(46.0))
+                    .px_4()
+                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("assoc-raw-group-left")
+                            .flex_1()
+                            .h_full()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .min_w_0()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                toggle_all_raw_associations(this);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .rounded_lg()
+                                    .flex_shrink_0()
+                                    .bg(rgb(palette.active_bg))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg()
+                                            .path(raw_icon_path)
+                                            .size(px(14.0))
+                                            .text_color(rgb(palette.accent)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(palette.text_primary))
+                                            .child("RAW"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(palette.text_muted))
+                                            .child(raw_subtitle),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id("assoc-raw-expand")
+                                    .h(px(24.0))
+                                    .px_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(rgb(palette.canvas_bg))
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .text_color(rgb(palette.text_primary))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.assoc_raw_expanded = !this.assoc_raw_expanded;
+                                        cx.notify();
+                                    }))
+                                    .child(raw_toggle_label),
+                            )
+                            .child(raw_switch),
+                    );
+                assoc_rows = assoc_rows.child(raw_group_row);
+
+                if self.assoc_raw_expanded {
+                    let mut raw_details = div()
+                        .flex()
+                        .flex_col()
+                        .bg(rgb(palette.canvas_bg))
+                        .border_t_1()
+                        .border_color(rgb(palette.border_color));
+                    for (r_idx, item) in raw_items.iter().enumerate() {
+                        if r_idx > 0 {
+                            raw_details = raw_details.child(cell_divider());
+                        }
+                        let checked = self.assoc_selected.contains(item.ext);
+                        let ext_left = item.ext.to_owned();
+                        let ext_switch = item.ext.to_owned();
+                        let toggle_knob = div()
+                            .id(("assoc-raw-switch", r_idx))
+                            .w(px(36.0))
+                            .h(px(20.0))
+                            .px(px(2.0))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .bg(rgb(if checked {
+                                palette.accent
+                            } else {
+                                palette.track_bg
+                            }))
+                            .flex()
+                            .items_center()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.assoc_selected.contains(&ext_switch) {
+                                    this.assoc_selected.remove(&ext_switch);
+                                } else {
+                                    this.assoc_selected.insert(ext_switch.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(div().w(px(16.0)).h(px(16.0)).rounded_full().bg(rgb(
+                                if checked {
+                                    primary_fg
+                                } else {
+                                    palette.text_muted
+                                },
+                            )));
+                        let toggle_knob = if checked {
+                            toggle_knob.justify_end()
+                        } else {
+                            toggle_knob.justify_start()
+                        };
+                        raw_details = raw_details.child(
+                            div()
+                                .id(("assoc-raw-item", r_idx))
+                                .h(px(40.0))
+                                .pl(px(48.0))
+                                .pr_4()
+                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .id(("assoc-raw-item-left", r_idx))
+                                        .flex_1()
+                                        .h_full()
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this.assoc_selected.contains(&ext_left) {
+                                                this.assoc_selected.remove(&ext_left);
+                                            } else {
+                                                this.assoc_selected.insert(ext_left.clone());
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(palette.text_primary))
+                                                .child(format!(".{}", item.ext)),
+                                        ),
+                                )
+                                .child(toggle_knob),
+                        );
+                    }
+                    assoc_rows = assoc_rows.child(raw_details);
+                }
             }
         }
 
