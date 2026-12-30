@@ -36,6 +36,119 @@ use crate::app::ViewRsApp;
 use crate::assets::EmbeddedAssets;
 use crate::settings::{SavedWindowBounds, StartupWindowMode};
 
+/// 从已连接显示器列表中挑出最匹配 `saved` 窗口矩形的目标显示器索引。
+///
+/// 优先匹配包含窗口中心点的显示器（与 Windows `gpui_platform_windows` 的 `check_given_bounds`
+/// 判定完全一致），否则回退到重叠面积最大且至少有 `80×80` 逻辑像素可见的显示器。
+fn pick_matching_display_index(
+    bounds: Bounds<gpui::Pixels>,
+    display_bounds: &[Bounds<gpui::Pixels>],
+) -> Option<usize> {
+    let center = bounds.center();
+    let cx_f = f32::from(center.x);
+    let cy_f = f32::from(center.y);
+    if let Some(idx) = display_bounds.iter().position(|db| {
+        cx_f >= f32::from(db.left())
+            && cx_f < f32::from(db.right())
+            && cy_f >= f32::from(db.top())
+            && cy_f < f32::from(db.bottom())
+    }) {
+        return Some(idx);
+    }
+
+    let mut best: Option<(usize, f32)> = None;
+    for (idx, db) in display_bounds.iter().enumerate() {
+        let inter_w = f32::from(bounds.right()).min(f32::from(db.right()))
+            - f32::from(bounds.left()).max(f32::from(db.left()));
+        let inter_h = f32::from(bounds.bottom()).min(f32::from(db.bottom()))
+            - f32::from(bounds.top()).max(f32::from(db.top()));
+        if inter_w >= 80.0 && inter_h >= 80.0 {
+            let area = inter_w * inter_h;
+            if best.is_none_or(|(_, best_area)| area > best_area) {
+                best = Some((idx, area));
+            }
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+/// 判断显示器矩形是否可用：原点与尺寸均为有限值，且宽高至少为 1 逻辑像素。
+fn is_valid_work_area(bounds: Bounds<gpui::Pixels>) -> bool {
+    let x = f32::from(bounds.origin.x);
+    let y = f32::from(bounds.origin.y);
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0
+}
+
+/// 取显示器的有效工作区（排除任务栏/菜单栏；若平台返回退化或非有限矩形则回退到完整屏区域，
+/// 两者都不可用时回退到固定的有限默认矩形，避免 NaN/INF 传播进窗口尺寸计算）。
+fn effective_work_area(
+    full_bounds: Bounds<gpui::Pixels>,
+    visible_bounds: Bounds<gpui::Pixels>,
+) -> Bounds<gpui::Pixels> {
+    if is_valid_work_area(visible_bounds) {
+        visible_bounds
+    } else if is_valid_work_area(full_bounds) {
+        full_bounds
+    } else {
+        Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0)))
+    }
+}
+
+const WINDOW_MIN_WIDTH: f32 = 560.0;
+const WINDOW_MIN_HEIGHT: f32 = 420.0;
+
+/// 将窗口矩形收缩并平移至目标显示器的可见工作区内，防止换到小屏/低分辨率屏幕时超出显示。
+fn clamp_bounds_to_work_area(
+    bounds: Bounds<gpui::Pixels>,
+    work_area: Bounds<gpui::Pixels>,
+) -> Bounds<gpui::Pixels> {
+    let work_left = f32::from(work_area.left());
+    let work_top = f32::from(work_area.top());
+    let work_w = f32::from(work_area.size.width).max(1.0);
+    let work_h = f32::from(work_area.size.height).max(1.0);
+
+    let min_w = WINDOW_MIN_WIDTH.min(work_w);
+    let min_h = WINDOW_MIN_HEIGHT.min(work_h);
+    let clamped_w = f32::from(bounds.size.width).clamp(min_w, work_w);
+    let clamped_h = f32::from(bounds.size.height).clamp(min_h, work_h);
+
+    let max_x = (work_left + work_w - clamped_w).max(work_left);
+    let max_y = (work_top + work_h - clamped_h).max(work_top);
+    let clamped_x = f32::from(bounds.origin.x).clamp(work_left, max_x);
+    let clamped_y = f32::from(bounds.origin.y).clamp(work_top, max_y);
+
+    Bounds::new(
+        point(px(clamped_x), px(clamped_y)),
+        size(px(clamped_w), px(clamped_h)),
+    )
+}
+
+/// 在目标显示器可见工作区内居中放置指定尺寸的窗口（尺寸超出工作区时自动收缩）。
+fn center_size_in_work_area(
+    desired: gpui::Size<gpui::Pixels>,
+    work_area: Bounds<gpui::Pixels>,
+) -> Bounds<gpui::Pixels> {
+    let work_left = f32::from(work_area.left());
+    let work_top = f32::from(work_area.top());
+    let work_w = f32::from(work_area.size.width).max(1.0);
+    let work_h = f32::from(work_area.size.height).max(1.0);
+
+    let min_w = WINDOW_MIN_WIDTH.min(work_w);
+    let min_h = WINDOW_MIN_HEIGHT.min(work_h);
+    let clamped_w = f32::from(desired.width).clamp(min_w, work_w);
+    let clamped_h = f32::from(desired.height).clamp(min_h, work_h);
+
+    let centered_x = work_left + ((work_w - clamped_w) * 0.5).max(0.0);
+    let centered_y = work_top + ((work_h - clamped_h) * 0.5).max(0.0);
+
+    Bounds::new(
+        point(px(centered_x), px(centered_y)),
+        size(px(clamped_w), px(clamped_h)),
+    )
+}
+
 fn resolve_startup_window_bounds(
     mode: StartupWindowMode,
     saved: Option<SavedWindowBounds>,
@@ -302,5 +415,107 @@ mod tests {
         );
         assert_eq!(file_url_to_path("https://example.com/a.png"), None);
         assert_eq!(file_url_to_path("   "), None);
+    }
+
+    #[test]
+    fn picks_secondary_display_including_negative_and_right_monitors() {
+        let displays = vec![
+            Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0))),
+            Bounds::new(point(px(1920.0), px(0.0)), size(px(2560.0), px(1440.0))),
+            Bounds::new(point(px(-1920.0), px(0.0)), size(px(1920.0), px(1080.0))),
+        ];
+        // 右侧副屏
+        let on_right = Bounds::new(point(px(2100.0), px(120.0)), size(px(1200.0), px(800.0)));
+        assert_eq!(pick_matching_display_index(on_right, &displays), Some(1));
+        // 左侧负坐标副屏
+        let on_left = Bounds::new(point(px(-1600.0), px(100.0)), size(px(1200.0), px(800.0)));
+        assert_eq!(pick_matching_display_index(on_left, &displays), Some(2));
+        // 已拔掉的离线显示器坐标
+        let offscreen = Bounds::new(point(px(6000.0), px(100.0)), size(px(1200.0), px(800.0)));
+        assert_eq!(pick_matching_display_index(offscreen, &displays), None);
+    }
+
+    #[test]
+    fn clamps_oversized_and_off_edge_windows_into_smaller_work_area() {
+        let small_work = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(680.0)));
+
+        // 大屏记忆的 1920x1040 换到 1280x720（含任务栏工作区 1280x680）后收缩且不越界
+        let oversized = Bounds::new(point(px(120.0), px(80.0)), size(px(1920.0), px(1040.0)));
+        let clamped = clamp_bounds_to_work_area(oversized, small_work);
+        assert_eq!(clamped.origin, point(px(0.0), px(0.0)));
+        assert_eq!(clamped.size, size(px(1280.0), px(680.0)));
+
+        // 尺寸放得下但右下越界：保持原尺寸并平移回工作区内
+        let shifted = Bounds::new(point(px(800.0), px(300.0)), size(px(900.0), px(500.0)));
+        let pulled = clamp_bounds_to_work_area(shifted, small_work);
+        assert_eq!(pulled.origin, point(px(380.0), px(180.0)));
+        assert_eq!(pulled.size, size(px(900.0), px(500.0)));
+
+        // 左侧负坐标副屏同样按工作区回拉
+        let left_work = Bounds::new(point(px(-1366.0), px(0.0)), size(px(1366.0), px(728.0)));
+        let left_overflow = Bounds::new(point(px(-1500.0), px(-40.0)), size(px(1000.0), px(600.0)));
+        let pulled_left = clamp_bounds_to_work_area(left_overflow, left_work);
+        assert_eq!(pulled_left.origin, point(px(-1366.0), px(0.0)));
+        assert_eq!(pulled_left.size, size(px(1000.0), px(600.0)));
+    }
+
+    #[test]
+    fn clamps_below_minimum_window_size_up_to_readable_floor() {
+        let work = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+
+        // 记忆尺寸小于 560x420 时提升到最小可读尺寸
+        let tiny = Bounds::new(point(px(100.0), px(100.0)), size(px(300.0), px(200.0)));
+        let clamped = clamp_bounds_to_work_area(tiny, work);
+        assert_eq!(clamped.origin, point(px(100.0), px(100.0)));
+        assert_eq!(clamped.size, size(px(560.0), px(420.0)));
+
+        // 居中路径同样受最小尺寸约束
+        let centered = center_size_in_work_area(size(px(300.0), px(200.0)), work);
+        assert_eq!(centered.size, size(px(560.0), px(420.0)));
+    }
+
+    #[test]
+    fn rejects_non_finite_display_bounds_and_falls_back_safely() {
+        let valid_full = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+
+        // 可见工作区尺寸为 NaN 或 INFINITY 时回退到完整屏区域
+        let nan_visible = Bounds::new(point(px(0.0), px(0.0)), size(px(f32::NAN), px(1080.0)));
+        assert_eq!(effective_work_area(valid_full, nan_visible), valid_full);
+        let inf_visible = Bounds::new(point(px(0.0), px(0.0)), size(px(f32::INFINITY), px(1080.0)));
+        assert_eq!(effective_work_area(valid_full, inf_visible), valid_full);
+
+        // 原点非有限时同样拒绝
+        let bad_origin = Bounds::new(
+            point(px(f32::NEG_INFINITY), px(0.0)),
+            size(px(1920.0), px(1080.0)),
+        );
+        assert_eq!(effective_work_area(valid_full, bad_origin), valid_full);
+
+        // 两者都非有限时回退到有限默认矩形
+        let bad_full = Bounds::new(
+            point(px(f32::NAN), px(f32::NAN)),
+            size(px(f32::INFINITY), px(0.0)),
+        );
+        let fallback = effective_work_area(bad_full, bad_origin);
+        assert!(is_valid_work_area(fallback));
+        assert_eq!(
+            fallback,
+            Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0)))
+        );
+    }
+
+    #[test]
+    fn centers_and_clamps_fallback_window_when_display_changes() {
+        let small_work = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(680.0)));
+
+        // 原尺寸小于小屏：保留原宽高并居中
+        let fits = center_size_in_work_area(size(px(800.0), px(500.0)), small_work);
+        assert_eq!(fits.origin, point(px(240.0), px(90.0)));
+        assert_eq!(fits.size, size(px(800.0), px(500.0)));
+
+        // 原尺寸大于小屏：自动收缩到工作区并贴齐左上角
+        let too_big = center_size_in_work_area(size(px(1600.0), px(960.0)), small_work);
+        assert_eq!(too_big.origin, point(px(0.0), px(0.0)));
+        assert_eq!(too_big.size, size(px(1280.0), px(680.0)));
     }
 }
