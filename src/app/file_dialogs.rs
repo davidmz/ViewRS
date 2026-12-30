@@ -169,10 +169,10 @@ impl ViewRsApp {
         self.show_export_dialog = false;
         self.show_editor_dialog = false;
         self.show_whats_new = false;
+        self.rename_anchor = 0;
         self.rename_cursor = stem.len();
         self.rename_stem = stem;
         self.rename_ext = ext;
-        self.rename_select_all = true;
         self.rename_marked_range = None;
         self.rename_error = None;
         self.show_rename_dialog = true;
@@ -342,6 +342,33 @@ impl ViewRsApp {
         self.show_toast(msg, false, cx);
     }
 
+    fn rename_selection(&self) -> Range<usize> {
+        selection_range(&self.rename_stem, self.rename_anchor, self.rename_cursor)
+    }
+
+    fn rename_has_selection(&self) -> bool {
+        !self.rename_selection().is_empty()
+    }
+
+    fn rename_delete_selection(&mut self) -> bool {
+        let sel = self.rename_selection();
+        if sel.is_empty() {
+            return false;
+        }
+        self.rename_stem.drain(sel.clone());
+        self.rename_cursor = sel.start;
+        self.rename_anchor = sel.start;
+        true
+    }
+
+    fn rename_move_cursor(&mut self, new_cursor: usize, keep_anchor: bool) {
+        let clamped = clamp_char_boundary(&self.rename_stem, new_cursor);
+        self.rename_cursor = clamped;
+        if !keep_anchor {
+            self.rename_anchor = clamped;
+        }
+    }
+
     fn on_rename_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -355,6 +382,11 @@ impl ViewRsApp {
         let mods = event.keystroke.modifiers;
         let cmd_or_ctrl = if cfg!(target_os = "macos") {
             mods.platform
+        } else {
+            mods.control
+        };
+        let word_mod = if cfg!(target_os = "macos") {
+            mods.alt
         } else {
             mods.control
         };
@@ -373,28 +405,32 @@ impl ViewRsApp {
         }
         if cmd_or_ctrl && key.eq_ignore_ascii_case("a") {
             cx.stop_propagation();
-            self.rename_select_all = true;
+            self.rename_anchor = 0;
             self.rename_cursor = self.rename_stem.len();
             cx.notify();
             return;
         }
         if cmd_or_ctrl && key.eq_ignore_ascii_case("c") {
             cx.stop_propagation();
-            if let Ok(mut cb) = Clipboard::new() {
-                let _ = cb.set_text(self.rename_stem.clone());
+            let sel = self.rename_selection();
+            if !sel.is_empty()
+                && let Ok(mut cb) = Clipboard::new()
+            {
+                let _ = cb.set_text(self.rename_stem[sel].to_owned());
             }
             return;
         }
         if cmd_or_ctrl && key.eq_ignore_ascii_case("x") {
             cx.stop_propagation();
-            if let Ok(mut cb) = Clipboard::new() {
-                let _ = cb.set_text(self.rename_stem.clone());
+            let sel = self.rename_selection();
+            if !sel.is_empty() {
+                if let Ok(mut cb) = Clipboard::new() {
+                    let _ = cb.set_text(self.rename_stem[sel].to_owned());
+                }
+                self.rename_delete_selection();
+                self.rename_error = None;
+                cx.notify();
             }
-            self.rename_stem.clear();
-            self.rename_cursor = 0;
-            self.rename_select_all = false;
-            self.rename_error = None;
-            cx.notify();
             return;
         }
         if cmd_or_ctrl && key.eq_ignore_ascii_case("v") {
@@ -413,32 +449,28 @@ impl ViewRsApp {
         if self.rename_marked_range.is_some() {
             return;
         }
-        // macOS 常见编辑快捷键：Cmd+Left / Cmd+Right 跳转行首尾，Cmd+Backspace 删至行首。
+        // macOS 常见编辑快捷键：Cmd+Left / Cmd+Right（可叠加 Shift 选区）跳转行首尾，Cmd+Backspace 删至行首。
         if cfg!(target_os = "macos") && mods.platform {
             match key {
                 "left" => {
                     cx.stop_propagation();
-                    self.rename_select_all = false;
-                    self.rename_cursor = 0;
+                    self.rename_move_cursor(0, mods.shift);
                     cx.notify();
                     return;
                 }
                 "right" => {
                     cx.stop_propagation();
-                    self.rename_select_all = false;
-                    self.rename_cursor = self.rename_stem.len();
+                    self.rename_move_cursor(self.rename_stem.len(), mods.shift);
                     cx.notify();
                     return;
                 }
                 "backspace" => {
                     cx.stop_propagation();
-                    if self.rename_select_all {
-                        self.rename_stem.clear();
+                    if !self.rename_delete_selection() && self.rename_cursor > 0 {
+                        let cursor = clamp_char_boundary(&self.rename_stem, self.rename_cursor);
+                        self.rename_stem.drain(0..cursor);
                         self.rename_cursor = 0;
-                        self.rename_select_all = false;
-                    } else if self.rename_cursor > 0 {
-                        self.rename_stem.drain(0..self.rename_cursor);
-                        self.rename_cursor = 0;
+                        self.rename_anchor = 0;
                     }
                     self.rename_error = None;
                     cx.notify();
@@ -450,61 +482,74 @@ impl ViewRsApp {
         match key {
             "backspace" => {
                 cx.stop_propagation();
-                if self.rename_select_all {
-                    self.rename_stem.clear();
-                    self.rename_cursor = 0;
-                    self.rename_select_all = false;
-                } else if self.rename_cursor > 0 {
-                    let prev = prev_char_boundary(&self.rename_stem, self.rename_cursor);
-                    self.rename_stem.drain(prev..self.rename_cursor);
+                if !self.rename_delete_selection() && self.rename_cursor > 0 {
+                    let cursor = clamp_char_boundary(&self.rename_stem, self.rename_cursor);
+                    let prev = if word_mod {
+                        prev_word_boundary(&self.rename_stem, cursor)
+                    } else {
+                        prev_char_boundary(&self.rename_stem, cursor)
+                    };
+                    self.rename_stem.drain(prev..cursor);
                     self.rename_cursor = prev;
+                    self.rename_anchor = prev;
                 }
                 self.rename_error = None;
                 cx.notify();
             }
             "delete" => {
                 cx.stop_propagation();
-                if self.rename_select_all {
-                    self.rename_stem.clear();
-                    self.rename_cursor = 0;
-                    self.rename_select_all = false;
-                } else if self.rename_cursor < self.rename_stem.len() {
-                    let next = next_char_boundary(&self.rename_stem, self.rename_cursor);
-                    self.rename_stem.drain(self.rename_cursor..next);
+                if !self.rename_delete_selection() && self.rename_cursor < self.rename_stem.len() {
+                    let cursor = clamp_char_boundary(&self.rename_stem, self.rename_cursor);
+                    let next = if word_mod {
+                        next_word_boundary(&self.rename_stem, cursor)
+                    } else {
+                        next_char_boundary(&self.rename_stem, cursor)
+                    };
+                    self.rename_stem.drain(cursor..next);
+                    self.rename_cursor = cursor;
+                    self.rename_anchor = cursor;
                 }
                 self.rename_error = None;
                 cx.notify();
             }
             "left" => {
                 cx.stop_propagation();
-                if self.rename_select_all {
-                    self.rename_select_all = false;
-                    self.rename_cursor = 0;
+                if !mods.shift && self.rename_has_selection() {
+                    let start = self.rename_selection().start;
+                    self.rename_move_cursor(start, false);
                 } else {
-                    self.rename_cursor = prev_char_boundary(&self.rename_stem, self.rename_cursor);
+                    let target = if word_mod {
+                        prev_word_boundary(&self.rename_stem, self.rename_cursor)
+                    } else {
+                        prev_char_boundary(&self.rename_stem, self.rename_cursor)
+                    };
+                    self.rename_move_cursor(target, mods.shift);
                 }
                 cx.notify();
             }
             "right" => {
                 cx.stop_propagation();
-                if self.rename_select_all {
-                    self.rename_select_all = false;
-                    self.rename_cursor = self.rename_stem.len();
+                if !mods.shift && self.rename_has_selection() {
+                    let end = self.rename_selection().end;
+                    self.rename_move_cursor(end, false);
                 } else {
-                    self.rename_cursor = next_char_boundary(&self.rename_stem, self.rename_cursor);
+                    let target = if word_mod {
+                        next_word_boundary(&self.rename_stem, self.rename_cursor)
+                    } else {
+                        next_char_boundary(&self.rename_stem, self.rename_cursor)
+                    };
+                    self.rename_move_cursor(target, mods.shift);
                 }
                 cx.notify();
             }
             "home" => {
                 cx.stop_propagation();
-                self.rename_select_all = false;
-                self.rename_cursor = 0;
+                self.rename_move_cursor(0, mods.shift);
                 cx.notify();
             }
             "end" => {
                 cx.stop_propagation();
-                self.rename_select_all = false;
-                self.rename_cursor = self.rename_stem.len();
+                self.rename_move_cursor(self.rename_stem.len(), mods.shift);
                 cx.notify();
             }
             _ => {}
@@ -512,14 +557,12 @@ impl ViewRsApp {
     }
 
     fn rename_insert_text(&mut self, text: &str) {
-        if self.rename_select_all {
-            self.rename_stem.clear();
-            self.rename_cursor = 0;
-            self.rename_select_all = false;
-        }
-        let pos = self.rename_cursor.min(self.rename_stem.len());
+        self.rename_delete_selection();
+        let pos = clamp_char_boundary(&self.rename_stem, self.rename_cursor);
         self.rename_stem.insert_str(pos, text);
         self.rename_cursor = pos + text.len();
+        self.rename_anchor = self.rename_cursor;
+        self.rename_marked_range = None;
         self.rename_error = None;
     }
 
@@ -704,22 +747,43 @@ impl ViewRsApp {
         };
         let focus = self.rename_focus.clone();
         let entity = cx.entity();
-        let cursor = self.rename_cursor.min(self.rename_stem.len());
-        let before = self.rename_stem[..cursor].to_owned();
-        let after = self.rename_stem[cursor..].to_owned();
-        let select_all = self.rename_select_all && !self.rename_stem.is_empty();
+        let cursor = clamp_char_boundary(&self.rename_stem, self.rename_cursor);
+        let sel = self.rename_selection();
 
-        let text_display = if select_all {
-            div().flex().items_center().min_w_0().child(
+        let text_display = if !sel.is_empty() {
+            let before = self.rename_stem[..sel.start].to_owned();
+            let selected = self.rename_stem[sel.clone()].to_owned();
+            let after = self.rename_stem[sel.end..].to_owned();
+            let mut row = div().flex().items_center().min_w_0();
+            if !before.is_empty() {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.text_primary))
+                        .child(before),
+                );
+            }
+            row = row.child(
                 div()
-                    .px(px(2.0))
+                    .px(px(1.5))
                     .rounded(px(3.0))
                     .bg(rgb(palette.active_bg))
                     .text_xs()
                     .text_color(rgb(palette.accent))
-                    .child(self.rename_stem.clone()),
-            )
+                    .child(selected),
+            );
+            if !after.is_empty() {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.text_primary))
+                        .child(after),
+                );
+            }
+            row
         } else {
+            let before = self.rename_stem[..cursor].to_owned();
+            let after = self.rename_stem[cursor..].to_owned();
             div()
                 .flex()
                 .items_center()
@@ -759,8 +823,9 @@ impl ViewRsApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, w, cx| {
-                    this.rename_select_all = false;
-                    this.rename_cursor = this.rename_stem.len();
+                    let len = this.rename_stem.len();
+                    this.rename_cursor = len;
+                    this.rename_anchor = len;
                     w.focus(&this.rename_focus, cx);
                     cx.notify();
                 }),
@@ -928,8 +993,22 @@ fn shift_selection_after_removal(selected: &mut BTreeSet<usize>, removed_idx: us
         .collect();
 }
 
+fn clamp_char_boundary(s: &str, byte_idx: usize) -> usize {
+    let mut clamped = byte_idx.min(s.len());
+    while !s.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    clamped
+}
+
+fn selection_range(s: &str, anchor: usize, cursor: usize) -> Range<usize> {
+    let anchor = clamp_char_boundary(s, anchor);
+    let cursor = clamp_char_boundary(s, cursor);
+    anchor.min(cursor)..anchor.max(cursor)
+}
+
 fn prev_char_boundary(s: &str, byte_idx: usize) -> usize {
-    let clamped = byte_idx.min(s.len());
+    let clamped = clamp_char_boundary(s, byte_idx);
     s[..clamped]
         .char_indices()
         .next_back()
@@ -937,15 +1016,62 @@ fn prev_char_boundary(s: &str, byte_idx: usize) -> usize {
 }
 
 fn next_char_boundary(s: &str, byte_idx: usize) -> usize {
-    let clamped = byte_idx.min(s.len());
+    let clamped = clamp_char_boundary(s, byte_idx);
     s[clamped..]
         .chars()
         .next()
         .map_or(s.len(), |ch| clamped + ch.len_utf8())
 }
 
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn prev_word_boundary(s: &str, byte_idx: usize) -> usize {
+    let clamped = clamp_char_boundary(s, byte_idx);
+    let mut iter = s[..clamped].char_indices().rev().peekable();
+    // 先跳过光标左侧连续的非词字符（如连字符、空格、点号）
+    while let Some(&(_, ch)) = iter.peek() {
+        if is_word_char(ch) {
+            break;
+        }
+        iter.next();
+    }
+    let mut target = 0usize;
+    for (idx, ch) in iter {
+        if is_word_char(ch) {
+            target = idx;
+        } else {
+            break;
+        }
+    }
+    target
+}
+
+fn next_word_boundary(s: &str, byte_idx: usize) -> usize {
+    let clamped = clamp_char_boundary(s, byte_idx);
+    let mut iter = s[clamped..].char_indices().peekable();
+    // 先跳过光标右侧连续的非词字符
+    while let Some(&(_, ch)) = iter.peek() {
+        if is_word_char(ch) {
+            break;
+        }
+        iter.next();
+    }
+    let mut end = clamped;
+    for (rel_idx, ch) in iter {
+        if is_word_char(ch) {
+            end = clamped + rel_idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == clamped { s.len() } else { end }
+}
+
 fn utf8_to_utf16_offset(s: &str, utf8_idx: usize) -> usize {
-    s[..utf8_idx.min(s.len())].encode_utf16().count()
+    let clamped = clamp_char_boundary(s, utf8_idx);
+    s[..clamped].encode_utf16().count()
 }
 
 fn utf16_to_utf8_offset(s: &str, utf16_idx: usize) -> usize {
@@ -984,18 +1110,12 @@ impl EntityInputHandler for ViewRsApp {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        if self.rename_select_all {
-            Some(UTF16Selection {
-                range: 0..self.rename_stem.encode_utf16().count(),
-                reversed: false,
-            })
-        } else {
-            let pos = utf8_to_utf16_offset(&self.rename_stem, self.rename_cursor);
-            Some(UTF16Selection {
-                range: pos..pos,
-                reversed: false,
-            })
-        }
+        let sel = self.rename_selection();
+        Some(UTF16Selection {
+            range: utf8_to_utf16_offset(&self.rename_stem, sel.start)
+                ..utf8_to_utf16_offset(&self.rename_stem, sel.end),
+            reversed: self.rename_cursor < self.rename_anchor,
+        })
     }
 
     fn marked_text_range(
@@ -1030,19 +1150,15 @@ impl EntityInputHandler for ViewRsApp {
             s.min(e)..s.max(e)
         } else if let Some(marked) = self.rename_marked_range.take() {
             marked
-        } else if self.rename_select_all {
-            self.rename_select_all = false;
-            0..self.rename_stem.len()
         } else {
-            let pos = self.rename_cursor.min(self.rename_stem.len());
-            pos..pos
+            self.rename_selection()
         };
-        let start = replace_range.start.min(self.rename_stem.len());
-        let end = replace_range.end.min(self.rename_stem.len()).max(start);
+        let start = clamp_char_boundary(&self.rename_stem, replace_range.start);
+        let end = clamp_char_boundary(&self.rename_stem, replace_range.end).max(start);
         self.rename_stem.replace_range(start..end, &clean);
         self.rename_cursor = start + clean.len();
+        self.rename_anchor = self.rename_cursor;
         self.rename_marked_range = None;
-        self.rename_select_all = false;
         self.rename_error = None;
         cx.notify();
     }
@@ -1065,15 +1181,11 @@ impl EntityInputHandler for ViewRsApp {
             s.min(e)..s.max(e)
         } else if let Some(marked) = self.rename_marked_range.take() {
             marked
-        } else if self.rename_select_all {
-            self.rename_select_all = false;
-            0..self.rename_stem.len()
         } else {
-            let pos = self.rename_cursor.min(self.rename_stem.len());
-            pos..pos
+            self.rename_selection()
         };
-        let start = replace_range.start.min(self.rename_stem.len());
-        let end = replace_range.end.min(self.rename_stem.len()).max(start);
+        let start = clamp_char_boundary(&self.rename_stem, replace_range.start);
+        let end = clamp_char_boundary(&self.rename_stem, replace_range.end).max(start);
         self.rename_stem.replace_range(start..end, &clean);
         if clean.is_empty() {
             self.rename_marked_range = None;
@@ -1085,7 +1197,7 @@ impl EntityInputHandler for ViewRsApp {
                 None => start + clean.len(),
             };
         }
-        self.rename_select_all = false;
+        self.rename_anchor = self.rename_cursor;
         self.rename_error = None;
         cx.notify();
     }
@@ -1107,5 +1219,97 @@ impl EntityInputHandler for ViewRsApp {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         Some(self.rename_stem.encode_utf16().count())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_boundaries_handle_ascii_separators_and_cjk() {
+        let s = "2026-风景_01 final";
+        let end = s.len();
+        let before_final = prev_word_boundary(s, end);
+        assert_eq!(&s[before_final..], "final");
+
+        let before_cjk = prev_word_boundary(s, before_final);
+        assert_eq!(&s[before_cjk..before_final], "风景_01 ");
+
+        let start = prev_word_boundary(s, before_cjk);
+        assert_eq!(start, 0);
+
+        let after_2026 = next_word_boundary(s, 0);
+        assert_eq!(&s[..after_2026], "2026");
+
+        let after_cjk = next_word_boundary(s, after_2026);
+        assert_eq!(&s[after_2026..after_cjk], "-风景_01");
+
+        let after_final = next_word_boundary(s, after_cjk);
+        assert_eq!(after_final, s.len());
+    }
+
+    #[test]
+    fn word_boundaries_handle_cyrillic_words() {
+        let s = "Отчёт 2026-фото_01.png";
+        let end = s.len();
+        let before_png = prev_word_boundary(s, end);
+        assert_eq!(&s[before_png..], "png");
+
+        let before_photo = prev_word_boundary(s, before_png);
+        assert_eq!(&s[before_photo..before_png], "фото_01.");
+
+        let before_year = prev_word_boundary(s, before_photo);
+        assert_eq!(&s[before_year..before_photo], "2026-");
+
+        let before_report = prev_word_boundary(s, before_year);
+        assert_eq!(before_report, 0);
+
+        let after_report = next_word_boundary(s, 0);
+        assert_eq!(&s[..after_report], "Отчёт");
+
+        let after_year = next_word_boundary(s, after_report);
+        assert_eq!(&s[after_report..after_year], " 2026");
+
+        let after_photo = next_word_boundary(s, after_year);
+        assert_eq!(&s[after_year..after_photo], "-фото_01");
+
+        let after_extension = next_word_boundary(s, after_photo);
+        assert_eq!(after_extension, s.len());
+    }
+
+    #[test]
+    fn char_and_utf16_boundaries_roundtrip_cjk_and_emoji() {
+        let s = "照片😀_01";
+        let p1 = next_char_boundary(s, 0);
+        assert_eq!(&s[..p1], "照");
+        let p2 = next_char_boundary(s, p1);
+        assert_eq!(&s[..p2], "照片");
+        let p3 = next_char_boundary(s, p2);
+        assert_eq!(&s[..p3], "照片😀");
+        assert_eq!(prev_char_boundary(s, p3), p2);
+
+        let u16_p3 = utf8_to_utf16_offset(s, p3);
+        assert_eq!(u16_p3, 4); // 2 BMP CJK chars + 2 UTF-16 code units for emoji
+        assert_eq!(utf16_to_utf8_offset(s, u16_p3), p3);
+    }
+
+    #[test]
+    fn selection_range_handles_reversed_and_non_boundary_offsets() {
+        let s = "照片😀_01";
+        let end = s.len();
+        assert_eq!(selection_range(s, 0, end), 0..end);
+        assert_eq!(selection_range(s, end, 0), 0..end);
+        assert_eq!(selection_range(s, end + 10, end + 20), end..end);
+
+        // Byte 9 lands inside the 4-byte emoji; it must clamp to byte 6 (after "照片").
+        assert_eq!(clamp_char_boundary(s, 9), 6);
+        assert_eq!(selection_range(s, 3, 9), 3..6);
+        assert_eq!(selection_range(s, 9, 3), 3..6);
+        assert_eq!(utf8_to_utf16_offset(s, 9), 2);
+        assert_eq!(utf16_to_utf8_offset(s, 2), 6);
+        assert_eq!(prev_word_boundary(s, 9), 0);
+        assert!(s.is_char_boundary(next_word_boundary(s, 9)));
+        assert_eq!(next_word_boundary(s, 9), end);
     }
 }
