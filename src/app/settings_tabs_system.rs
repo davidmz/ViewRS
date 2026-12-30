@@ -275,14 +275,18 @@ impl ViewRsApp {
                     .iter()
                     .filter(|item| self.assoc_selected.contains(item.ext))
                     .count();
+                let raw_defaults = raw_items.iter().filter(|item| item.is_default).count();
                 let raw_all_checked = raw_selected_count == raw_total;
-                let raw_any_checked = raw_selected_count > 0;
-                let raw_subtitle = if raw_any_checked && !raw_all_checked {
+                let raw_status = if raw_defaults == raw_total {
+                    "ViewRS".to_owned()
+                } else if raw_selected_count > 0 && raw_selected_count < raw_total {
                     format!("{raw_selected_count} / {raw_total}")
+                } else if raw_defaults > 0 {
+                    format!("{raw_defaults} / {raw_total}")
                 } else {
                     match locale {
-                        Locale::ZhCn => format!("{raw_total} 种格式"),
-                        Locale::ZhTw => format!("{raw_total} 種格式"),
+                        Locale::ZhCn => format!("共 {raw_total} 项"),
+                        Locale::ZhTw => format!("共 {raw_total} 項"),
                         Locale::EnUs => format!("{raw_total} formats"),
                         Locale::JaJp => format!("{raw_total} 形式"),
                         Locale::RuRu => {
@@ -295,8 +299,13 @@ impl ViewRsApp {
                         }
                     }
                 };
+                let raw_status_color = if raw_defaults == raw_total {
+                    palette.accent
+                } else {
+                    palette.text_muted
+                };
                 let (raw_icon_path, _, _) = assoc_icon_style("raw", self.theme, palette);
-                let raw_toggle_label = if self.assoc_raw_expanded {
+                let raw_toggle_label = if self.assoc_expand_raw {
                     locale.pick(
                         "收起 RAW ▴",
                         "收起 RAW ▴",
@@ -380,8 +389,8 @@ impl ViewRsApp {
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(palette.text_muted))
-                                            .child(raw_subtitle),
+                                            .text_color(rgb(raw_status_color))
+                                            .child(raw_status),
                                     ),
                             ),
                     )
@@ -409,7 +418,7 @@ impl ViewRsApp {
                                     .text_color(rgb(palette.text_primary))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.assoc_raw_expanded = !this.assoc_raw_expanded;
+                                        this.assoc_expand_raw = !this.assoc_expand_raw;
                                         cx.notify();
                                     }))
                                     .child(raw_toggle_label),
@@ -418,7 +427,7 @@ impl ViewRsApp {
                     );
                 assoc_rows = assoc_rows.child(raw_group_row);
 
-                if self.assoc_raw_expanded {
+                if self.assoc_expand_raw {
                     let mut raw_details = div()
                         .flex()
                         .flex_col()
@@ -698,7 +707,20 @@ impl ViewRsApp {
                                 )),
                         ),
                 )
-                .child(assoc_card),
+                .child(assoc_card)
+                .child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(rgb(palette.text_muted))
+                        .child(locale.pick(
+                            "未占用格式点「应用」立即生效；已被系统占用的格式（如 JPG/PNG）需在系统设置中手动确认。",
+                            "未佔用格式點「套用」立即生效；已被系統佔用的格式（如 JPG/PNG）需在系統設定中手動確認。",
+                            "Unclaimed formats apply immediately; formats locked by the OS (e.g. JPG/PNG) require manual confirmation in System Settings.",
+                            "未関連付けの形式は「適用」で即座に反映されます。OS に固定された形式（JPG/PNG など）はシステム設定で手動確認が必要です。",
+                            "Незанятые форматы применяются сразу; форматы, закреплённые системой (например, JPG/PNG), требуют ручного подтверждения в системных настройках.",
+                        )),
+                ),
         );
 
         #[cfg(target_os = "windows")]
@@ -956,7 +978,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/play.svg")
+                                                    .path("icons/refresh-cw.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )
@@ -1000,7 +1022,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/settings.svg")
+                                                    .path("icons/download.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )
@@ -1280,19 +1302,17 @@ impl ViewRsApp {
                 );
 
             if !note_lines.is_empty() {
+                // 不再设置内层 `max_h` 与独立滚动，避免与外层 `settings-scroll-body` 发生双重滚动打架。
                 let mut notes_box = div()
                     .id("settings-update-notes")
-                    .max_h(px(150.0))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.settings_update_notes_scroll_handle)
-                    .p_2p5()
+                    .p_3()
                     .rounded_lg()
                     .bg(rgb(palette.canvas_bg))
                     .border_1()
                     .border_color(rgb(palette.border_color))
                     .flex()
                     .flex_col()
-                    .gap_1();
+                    .gap_1p5();
                 for (idx, (is_heading, text)) in note_lines.into_iter().enumerate() {
                     if is_heading {
                         let mut h = div()
@@ -1313,16 +1333,7 @@ impl ViewRsApp {
                         );
                     }
                 }
-                let notes_wrap = div().relative().flex().flex_col().child(notes_box).child(
-                    self.render_vertical_scrollbar(
-                        "settings-update-notes-scrollbar",
-                        SettingsScrollbarTarget::UpdateNotes,
-                        &self.settings_update_notes_scroll_handle,
-                        palette,
-                        cx,
-                    ),
-                );
-                update_card = update_card.child(notes_wrap);
+                update_card = update_card.child(notes_box);
             }
 
             if self.update_downloading {

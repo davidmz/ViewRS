@@ -1359,6 +1359,7 @@ impl ViewRsApp {
             .id("print-dialog-backdrop")
             .absolute()
             .inset_0()
+            .p_4()
             .flex()
             .items_center()
             .justify_center()

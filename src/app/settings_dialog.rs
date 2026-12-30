@@ -33,7 +33,6 @@ const SCROLLBAR_MIN_THUMB_H: f32 = 28.0;
 pub(super) enum SettingsScrollbarTarget {
     Body,
     AssocList,
-    UpdateNotes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -417,8 +416,8 @@ impl ViewRsApp {
             gpui::WindowBounds::Maximized(b) => (b, true),
             gpui::WindowBounds::Fullscreen(_) => return,
         };
-        let w = f32::from(bounds.size.width).round().max(320.0) as u32;
-        let h = f32::from(bounds.size.height).round().max(240.0) as u32;
+        let w = f32::from(bounds.size.width).round().max(560.0) as u32;
+        let h = f32::from(bounds.size.height).round().max(420.0) as u32;
         self.settings.saved_window_bounds = Some(settings::SavedWindowBounds {
             x: f32::from(bounds.origin.x).round() as i32,
             y: f32::from(bounds.origin.y).round() as i32,
@@ -517,9 +516,7 @@ impl ViewRsApp {
         let top_inset = SCROLLBAR_INSET_Y;
         let (bottom_inset, right_inset) = match target {
             SettingsScrollbarTarget::Body => (14.0, 6.0),
-            SettingsScrollbarTarget::AssocList | SettingsScrollbarTarget::UpdateNotes => {
-                (SCROLLBAR_INSET_Y, SCROLLBAR_RIGHT)
-            }
+            SettingsScrollbarTarget::AssocList => (SCROLLBAR_INSET_Y, SCROLLBAR_RIGHT),
         };
         let handle_for_paint = handle.clone();
         let handle_for_down = handle.clone();
@@ -1226,6 +1223,8 @@ impl ViewRsApp {
             .w(px(if compact { 56.0 } else { 208.0 }))
             .flex_shrink_0()
             .h_full()
+            .rounded_tl(px(11.0))
+            .rounded_bl(px(11.0))
             .bg(rgb(palette.surface_bg))
             .border_r_1()
             .border_color(rgb(palette.border_color))
@@ -1344,6 +1343,8 @@ impl ViewRsApp {
             .flex_1()
             .min_w_0()
             .h_full()
+            .rounded_tr(px(11.0))
+            .rounded_br(px(11.0))
             .bg(rgb(palette.canvas_bg))
             .flex()
             .flex_col()
@@ -1698,9 +1699,6 @@ impl ViewRsApp {
                                 SettingsScrollbarTarget::AssocList => {
                                     &this.settings_assoc_scroll_handle
                                 }
-                                SettingsScrollbarTarget::UpdateNotes => {
-                                    &this.settings_update_notes_scroll_handle
-                                }
                             };
                             let cur_x = handle.offset().x;
                             handle.set_offset(point(cur_x, px(new_offset_y)));
@@ -1731,9 +1729,15 @@ impl ViewRsApp {
     pub(super) fn render_whats_new_dialog(
         &self,
         palette: ThemePalette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let locale = self.locale();
+        let vp = window.viewport_size();
+        let vw = f32::from(vp.width);
+        let vh = f32::from(vp.height);
+        let dialog_w = (vw - 48.0).min(660.0).max(360.0_f32.min(vw));
+        let notes_max_h = (vh - 220.0).clamp(180.0, 480.0);
         let primary_fg = match self.theme {
             ThemeMode::Dark => 0x131314,
             ThemeMode::Light => 0xffffff,
@@ -1746,16 +1750,16 @@ impl ViewRsApp {
         let note_lines = updater::format_notes_for_ui(&notes);
         let mut notes_box = div()
             .id("whats-new-notes-scroll")
-            .max_h(px(260.0))
+            .max_h(px(notes_max_h))
             .overflow_y_scroll()
-            .p_3()
+            .p_4()
             .rounded_lg()
             .bg(rgb(palette.canvas_bg))
             .border_1()
             .border_color(rgb(palette.border_color))
             .flex()
             .flex_col()
-            .gap_1p5();
+            .gap_2();
         for (idx, (is_heading, text)) in note_lines.into_iter().enumerate() {
             if is_heading {
                 let mut h = div()
@@ -1780,8 +1784,7 @@ impl ViewRsApp {
         let card = div()
             .id("whats-new-card")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .w(px(520.0))
-            .max_w(px(560.0))
+            .w(px(dialog_w))
             .rounded_xl()
             .bg(rgb(palette.surface_bg))
             .border_1()

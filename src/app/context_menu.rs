@@ -332,7 +332,7 @@ impl ViewRsApp {
                 ))
                 .child(menu_item(
                     "ctx-ocr-select-all",
-                    "icons/square.svg",
+                    "icons/check-square.svg",
                     locale.pick(
                         "全选文字",
                         "全選文字",
@@ -635,7 +635,7 @@ impl ViewRsApp {
                 ))
                 .child(menu_item(
                     "ctx-external-open",
-                    "icons/play.svg",
+                    "icons/external-link.svg",
                     locale.pick(
                         "打开方式…",
                         "開啟方式…",
@@ -692,7 +692,7 @@ impl ViewRsApp {
                 ))
                 .child(menu_item(
                     "ctx-rename",
-                    "icons/file-image.svg",
+                    "icons/pencil.svg",
                     locale.pick(
                         "重命名…",
                         "重新命名…",

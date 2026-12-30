@@ -591,6 +591,7 @@ impl ViewRsApp {
             .id("export-left-panel")
             .w(px(300.0))
             .flex_shrink_0()
+            .min_h_0()
             .overflow_y_scroll()
             .border_r_1()
             .border_color(rgb(palette.border_color))
@@ -676,10 +677,9 @@ impl ViewRsApp {
                 let page = self.export_picker_page.min(page_count - 1);
                 let window_start = page * PICKER_PAGE_SIZE;
                 let window_end = (window_start + PICKER_PAGE_SIZE).min(self.files.len());
+                // 不再设置内层 `max_h` 与独立滚动，避免与外层 `export-left-panel` 发生双重滚动打架。
                 let mut list = div()
                     .id("export-file-picker")
-                    .max_h(px(108.0))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -1079,7 +1079,8 @@ impl ViewRsApp {
         right = right
             .child(
                 div()
-                    .w(px(420.0))
+                    .w_full()
+                    .max_w(px(420.0))
                     .h(px(300.0))
                     .rounded_xl()
                     .bg(rgb(stage_bg))
@@ -1109,8 +1110,10 @@ impl ViewRsApp {
             .id("export-dialog-card")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .w(px(860.0))
-            .max_w(px(940.0))
+            .w_full()
+            .max_w(px(860.0))
+            .h_full()
+            .max_h(px(640.0))
             .rounded_xl()
             .bg(rgb(palette.surface_bg))
             .border_1()
@@ -1122,6 +1125,7 @@ impl ViewRsApp {
             .child(
                 div()
                     .h(px(52.0))
+                    .flex_shrink_0()
                     .px_5()
                     .border_b_1()
                     .border_color(rgb(palette.border_color))
@@ -1155,10 +1159,19 @@ impl ViewRsApp {
                             ),
                     ),
             )
-            .child(div().flex().min_h(px(420.0)).child(left).child(right))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .flex()
+                    .child(left)
+                    .child(right),
+            )
             .child(
                 div()
                     .h(px(58.0))
+                    .flex_shrink_0()
                     .px_5()
                     .border_t_1()
                     .border_color(rgb(palette.border_color))
@@ -1291,6 +1304,7 @@ impl ViewRsApp {
             .id("export-dialog-backdrop")
             .absolute()
             .inset_0()
+            .p_4()
             .bg(overlay_bg)
             .flex()
             .items_center()

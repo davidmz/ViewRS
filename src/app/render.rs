@@ -232,6 +232,11 @@ impl ViewRsApp {
 
 impl Render for ViewRsApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let win_vp = window.viewport_size();
+        self.window_size = (
+            f32::from(win_vp.width).max(1.0),
+            f32::from(win_vp.height).max(1.0),
+        );
         let locale = self.locale();
         let palette = self.theme.palette();
         let is_fullscreen = window.is_fullscreen();
@@ -1211,8 +1216,9 @@ impl Render for ViewRsApp {
             ));
         }
 
-        if self.info_fade.is_visible() && self.metadata.is_some() {
-            canvas = canvas.child(self.render_info_overlay(palette, self.info_fade.value(), cx));
+        if self.info_fade.is_visible() && self.metadata.is_some() && !self.has_modal_dialog() {
+            canvas =
+                canvas.child(self.render_info_overlay(palette, self.info_fade.value(), window, cx));
         }
 
         if self.show_ocr_panel && self.ocr_loading && !self.has_modal_dialog() {
@@ -1242,7 +1248,7 @@ impl Render for ViewRsApp {
         }
 
         if self.show_whats_new {
-            canvas = canvas.child(self.render_whats_new_dialog(palette, cx));
+            canvas = canvas.child(self.render_whats_new_dialog(palette, window, cx));
         }
 
         if self.show_assoc_dialog {
