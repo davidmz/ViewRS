@@ -8,9 +8,12 @@
 //! - **macOS**：展示支持格式列表并引导在访达中设置默认打开方式。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs;
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::i18n::{Locale, TextKey};
@@ -34,6 +37,12 @@ pub fn localize_handler_name(raw: &str, locale: Locale) -> &str {
 
 /// 默认应用探测结果的磁盘缓存有效期（24 小时）。
 pub const ASSOC_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// 关联缓存与 `mimeapps.list` 的最大读取体积上限（256 KiB）。
+const MAX_ASSOC_TEXT_FILE_BYTES: u64 = 256 * 1024;
+/// 缓存时间戳允许的最大未来时钟偏差（5 分钟），超过则视为损坏缓存并丢弃。
+const MAX_ASSOC_CACHE_FUTURE_SKEW_SECS: u64 = 300;
+/// 原子写入临时文件序号。
+static ASSOC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 单个受支持扩展名的当前系统关联状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,11 +215,188 @@ pub fn cache_file_path() -> Option<PathBuf> {
         .and_then(|p| p.parent().map(|d| d.join("associations_cache.tsv")))
 }
 
+/// 有界读取文本文件（拒绝符号链接与超长文件，避免误读外部链接或触发大内存分配）。
+fn read_text_file_bounded(path: &Path, max_bytes: u64) -> std::io::Result<String> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "拒绝读取符号链接目标",
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "文件体积超出上限",
+        ));
+    }
+    let file = fs::File::open(path)?;
+    let cap = usize::try_from(meta.len().min(max_bytes)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(cap);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if (bytes.len() as u64) > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "文件体积超出上限",
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+}
+
+/// 原子写入普通文本文件：拒绝覆盖符号链接，先写同目录临时文件并 `sync_all`，再原子替换。
+fn atomic_write_regular_file(path: &Path, content: &str) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "目标文件为符号链接，已跳过覆盖以保护外部托管配置",
+            ));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+
+    let Some(parent) = path.parent() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "目标文件路径缺少父目录",
+        ));
+    };
+    fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("viewrs.tmp");
+    let seq = ASSOC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp_path)?;
+
+    let write_res = (|| -> std::io::Result<()> {
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// 解析 Linux `mimeapps.list` 路径：仅接受绝对且非空的 `XDG_CONFIG_HOME`，否则回退 `$HOME/.config`。
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn resolve_linux_mimeapps_path(
+    xdg_config_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(xdg) = xdg_config_home
+        && !xdg.is_empty()
+    {
+        let base = PathBuf::from(xdg);
+        if base.is_absolute() {
+            return Some(base.join("mimeapps.list"));
+        }
+    }
+    let home_dir = home.filter(|h| !h.is_empty())?;
+    Some(
+        PathBuf::from(home_dir)
+            .join(".config")
+            .join("mimeapps.list"),
+    )
+}
+
+/// 从 `mimeapps.list` 的 `[Default Applications]` 段落中移除指定 MIME 对应的 `viewrs.desktop` 项，
+/// 完整保留其余段落、注释与其他关联程序。返回 `(更新后文本, 修改行数)`。
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn remove_viewrs_from_mimeapps(content: &str, mimes_to_remove: &BTreeSet<&str>) -> (String, usize) {
+    if mimes_to_remove.is_empty() {
+        return (content.to_owned(), 0);
+    }
+    let target_mimes: BTreeSet<String> = mimes_to_remove
+        .iter()
+        .map(|m| m.trim().to_ascii_lowercase())
+        .collect();
+    let mut out = String::with_capacity(content.len());
+    let mut in_default_section = false;
+    let mut changed_lines = 0usize;
+
+    for raw_line in content.split_inclusive('\n') {
+        let (line_no_nl, nl) = if let Some(stripped) = raw_line.strip_suffix("\r\n") {
+            (stripped, "\r\n")
+        } else if let Some(stripped) = raw_line.strip_suffix('\n') {
+            (stripped, "\n")
+        } else {
+            (raw_line, "")
+        };
+        let trimmed = line_no_nl.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_default_section = trimmed == "[Default Applications]";
+            out.push_str(raw_line);
+            continue;
+        }
+        if in_default_section
+            && !trimmed.starts_with('#')
+            && !trimmed.starts_with(';')
+            && let Some((key, val)) = line_no_nl.split_once('=')
+        {
+            let mime = key.trim();
+            if target_mimes.contains(mime.to_ascii_lowercase().as_str()) {
+                let mut kept: Vec<&str> = Vec::new();
+                let mut removed_any = false;
+                for entry in val.split(';') {
+                    let item = entry.trim();
+                    if item.is_empty() {
+                        continue;
+                    }
+                    if item.eq_ignore_ascii_case("viewrs.desktop") {
+                        removed_any = true;
+                    } else {
+                        kept.push(item);
+                    }
+                }
+                if removed_any {
+                    changed_lines += 1;
+                    if !kept.is_empty() {
+                        out.push_str(mime);
+                        out.push('=');
+                        out.push_str(&kept.join(";"));
+                        if val.trim_end().ends_with(';') {
+                            out.push(';');
+                        }
+                        out.push_str(nl);
+                    }
+                    continue;
+                }
+            }
+        }
+        out.push_str(raw_line);
+    }
+
+    (out, changed_lines)
+}
+
 /// 读取本地 24 小时磁盘缓存；若不存在、已过期或格式不匹配则返回 `None`。
 #[must_use]
 pub fn load_cached_associations(max_age: Duration) -> Option<Vec<ExtensionStatus>> {
     let path = cache_file_path()?;
-    let content = fs::read_to_string(path).ok()?;
+    let content = read_text_file_bounded(&path, MAX_ASSOC_TEXT_FILE_BYTES).ok()?;
     let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     parse_cache_content(
         &content,
@@ -220,7 +406,7 @@ pub fn load_cached_associations(max_age: Duration) -> Option<Vec<ExtensionStatus
     )
 }
 
-/// 将默认应用探测结果写入本地磁盘缓存（附带当前 Unix 时间戳）。
+/// 将默认应用探测结果写入本地磁盘缓存（附带当前 Unix 时间戳，原子落盘且不覆盖符号链接）。
 pub fn save_cached_associations(items: &[ExtensionStatus]) {
     let Some(path) = cache_file_path() else {
         return;
@@ -231,10 +417,7 @@ pub fn save_cached_associations(items: &[ExtensionStatus]) {
     else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::write(path, format_cache_content(now_secs, items));
+    let _ = atomic_write_regular_file(&path, &format_cache_content(now_secs, items));
 }
 
 fn format_cache_content(timestamp_secs: u64, items: &[ExtensionStatus]) -> String {
@@ -258,6 +441,9 @@ fn parse_cache_content(
     let header = lines.next()?.trim();
     let ts_str = header.strip_prefix("TS\t")?;
     let ts_secs = ts_str.trim().parse::<u64>().ok()?;
+    if ts_secs > now_secs.saturating_add(MAX_ASSOC_CACHE_FUTURE_SKEW_SECS) {
+        return None;
+    }
     let age_secs = now_secs.saturating_sub(ts_secs);
     if age_secs >= max_age.as_secs() {
         return None;
@@ -849,23 +1035,41 @@ fn apply_linux(selected: &BTreeSet<String>) -> Result<ApplyReport, String> {
             }
         }
         if !removable.is_empty()
-            && let Some(path) = mimeapps_list_path()
+            && let Some(mimeapps_path) = resolve_linux_mimeapps_path(
+                std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            )
         {
-            let mut content = match fs::read_to_string(&path) {
-                Ok(content) => content,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-                Err(err) => return Err(format!("读取 mimeapps.list 失败：{err}")),
-            };
-            let original = content.clone();
-            for (mime, ext_count) in removable {
-                let (next, removed) = remove_viewrs_from_mimeapps_content(&content, &[mime]);
-                if removed > 0 {
-                    content = next;
-                    unregistered_count += ext_count;
+            match fs::symlink_metadata(&mimeapps_path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    log::warn!(
+                        "mimeapps.list 为符号链接，跳过自动移除未勾选项：{}",
+                        mimeapps_path.display()
+                    );
                 }
-            }
-            if content != original {
-                write_mimeapps_atomic(&path, &content)?;
+                Ok(_) => {
+                    let mut content =
+                        read_text_file_bounded(&mimeapps_path, MAX_ASSOC_TEXT_FILE_BYTES)
+                            .map_err(|err| format!("读取 mimeapps.list 失败：{err}"))?;
+                    let mut changed_total = 0usize;
+                    for (mime, ext_count) in removable {
+                        let single = BTreeSet::from([mime]);
+                        let (next, removed) = remove_viewrs_from_mimeapps(&content, &single);
+                        if removed > 0 {
+                            content = next;
+                            changed_total += removed;
+                            unregistered_count += ext_count;
+                        }
+                    }
+                    if changed_total > 0 {
+                        atomic_write_regular_file(&mimeapps_path, &content)
+                            .map_err(|err| format!("更新 mimeapps.list 失败：{err}"))?;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(format!("读取 mimeapps.list 元数据失败：{err}"));
+                }
             }
         }
     }
@@ -891,112 +1095,6 @@ fn query_linux_default(mime: &str) -> String {
                 .to_ascii_lowercase()
         })
         .unwrap_or_default()
-}
-
-#[cfg(target_os = "linux")]
-fn mimeapps_list_path() -> Option<PathBuf> {
-    if let Some(config_home) = std::env::var_os("XDG_CONFIG_HOME")
-        && !config_home.is_empty()
-    {
-        return Some(PathBuf::from(config_home).join("mimeapps.list"));
-    }
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(|home| PathBuf::from(home).join(".config").join("mimeapps.list"))
-}
-
-#[cfg(target_os = "linux")]
-static MIMEAPPS_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-#[cfg(target_os = "linux")]
-fn write_mimeapps_atomic(path: &std::path::Path, content: &str) -> Result<(), String> {
-    // 若 `mimeapps.list` 是符号链接，先解析到真实目标再原子替换，避免把用户的点文件符号链接替换掉。
-    let target = if path.exists() {
-        fs::canonicalize(path).map_err(|err| format!("无法解析 mimeapps.list 符号链接：{err}"))?
-    } else {
-        path.to_path_buf()
-    };
-    let parent = target
-        .parent()
-        .ok_or_else(|| "无效的 mimeapps.list 路径".to_owned())?;
-    fs::create_dir_all(parent).map_err(|err| format!("无法创建配置目录：{err}"))?;
-    let seq = MIMEAPPS_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".mimeapps.list.tmp-{}-{seq}", std::process::id()));
-    if let Err(err) = write_new_private_file(&tmp_path, content.as_bytes()) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("写入 mimeapps.list 临时文件失败：{err}"));
-    }
-    if let Err(err) = fs::rename(&tmp_path, &target) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("更新 mimeapps.list 失败：{err}"));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn write_new_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    Ok(())
-}
-
-/// 从 `mimeapps.list` 的 `[Default Applications]` 节中移除指定 MIME 的 `viewrs.desktop` 条目。
-///
-/// 返回更新后的文本与被移除的 MIME 条目数量；若同一行还包含其他默认程序则保留其余条目。
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn remove_viewrs_from_mimeapps_content(content: &str, mimes: &[&str]) -> (String, usize) {
-    let mut out = String::new();
-    let mut in_default_section = false;
-    let mut removed = 0usize;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_default_section = trimmed == "[Default Applications]";
-            out.push_str(line);
-            out.push('\n');
-            continue;
-        }
-        if in_default_section
-            && let Some((key, value)) = line.split_once('=')
-            && mimes
-                .iter()
-                .any(|mime| key.trim().eq_ignore_ascii_case(mime))
-        {
-            let original: Vec<&str> = value
-                .split(';')
-                .map(str::trim)
-                .filter(|entry| !entry.is_empty())
-                .collect();
-            let kept: Vec<&str> = original
-                .iter()
-                .copied()
-                .filter(|entry| !entry.eq_ignore_ascii_case("viewrs.desktop"))
-                .collect();
-            if kept.len() != original.len() {
-                removed += 1;
-                if kept.is_empty() {
-                    continue;
-                }
-                out.push_str(key.trim());
-                out.push('=');
-                out.push_str(&kept.join(";"));
-                out.push('\n');
-                continue;
-            }
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    (out, removed)
 }
 
 #[cfg(target_os = "macos")]
@@ -1196,9 +1294,9 @@ mod tests {
     #[test]
     fn mimeapps_helper_removes_only_viewrs_entries_in_default_section() {
         let content = "[Default Applications]\nimage/png=viewrs.desktop\nimage/jpeg=viewrs.desktop;eog.desktop\nimage/gif=eog.desktop\n[Added Associations]\nimage/webp=viewrs.desktop\n";
-        let (updated, removed) = remove_viewrs_from_mimeapps_content(
+        let (updated, removed) = remove_viewrs_from_mimeapps(
             content,
-            &["image/png", "image/jpeg", "image/webp"],
+            &BTreeSet::from(["image/png", "image/jpeg", "image/webp"]),
         );
         assert_eq!(removed, 2);
         assert_eq!(
@@ -1210,11 +1308,12 @@ mod tests {
     #[test]
     fn mimeapps_helper_is_noop_when_no_matching_viewrs_entry() {
         let content = "[Default Applications]\nimage/png=eog.desktop\nimage/jpeg=viewrs.desktop\n";
-        let (updated, removed) = remove_viewrs_from_mimeapps_content(content, &["image/png"]);
+        let (updated, removed) =
+            remove_viewrs_from_mimeapps(content, &BTreeSet::from(["image/png"]));
         assert_eq!(removed, 0);
         assert_eq!(updated, content);
         let (empty_updated, empty_removed) =
-            remove_viewrs_from_mimeapps_content("", &["image/png"]);
+            remove_viewrs_from_mimeapps("", &BTreeSet::from(["image/png"]));
         assert_eq!(empty_removed, 0);
         assert!(empty_updated.is_empty());
     }
@@ -1247,6 +1346,72 @@ mod tests {
             &["jpg", "png"],
         );
         assert!(expired.is_none());
+
+        // 未来时间戳超容忍上限、字段值非法或缺失扩展名时必须判定缓存失效。
+        let future = parse_cache_content(&raw, 1_000_000 - 600, ASSOC_CACHE_TTL, &["jpg", "png"]);
+        assert!(future.is_none());
+
+        let missing_ext = parse_cache_content(
+            &raw,
+            1_000_000 + 60,
+            ASSOC_CACHE_TTL,
+            &["jpg", "png", "webp"],
+        );
+        assert!(missing_ext.is_none());
+
+        let malformed = "TS\t1000000\njpg\tYES\t0\t照片\npng\t1\t1\tViewRS\n";
+        assert!(
+            parse_cache_content(malformed, 1_000_010, ASSOC_CACHE_TTL, &["jpg", "png"]).is_none()
+        );
+    }
+
+    #[test]
+    fn mimeapps_removal_and_xdg_resolution_preserve_other_entries() {
+        let base = std::env::temp_dir();
+        let abs_xdg = base.join("viewrs_xdg_cfg");
+        let abs_home = base.join("viewrs_home");
+        assert_eq!(
+            resolve_linux_mimeapps_path(Some(abs_xdg.as_os_str()), Some(abs_home.as_os_str())),
+            Some(abs_xdg.join("mimeapps.list"))
+        );
+        assert_eq!(
+            resolve_linux_mimeapps_path(
+                Some(OsStr::new("relative/path")),
+                Some(abs_home.as_os_str())
+            ),
+            Some(abs_home.join(".config").join("mimeapps.list"))
+        );
+
+        let src = "[Added Associations]\nimage/png=viewrs.desktop;\n\n[Default Applications]\nimage/png=viewrs.desktop\nimage/jpeg=viewrs.desktop;org.gnome.Loupe.desktop;\nImage/TIFF=viewrs.desktop;\nimage/webp=org.gnome.Loupe.desktop\n";
+        let mut to_remove = BTreeSet::new();
+        to_remove.insert("image/png");
+        to_remove.insert("image/jpeg");
+        to_remove.insert("image/tiff");
+        let (updated, changed) = remove_viewrs_from_mimeapps(src, &to_remove);
+        assert_eq!(changed, 3);
+        assert!(updated.contains("[Added Associations]\nimage/png=viewrs.desktop;\n"));
+        assert!(!updated.contains("[Default Applications]\nimage/png="));
+        assert!(!updated.contains("Image/TIFF="));
+        assert!(updated.contains("image/jpeg=org.gnome.Loupe.desktop;\n"));
+        assert!(updated.contains("image/webp=org.gnome.Loupe.desktop\n"));
+    }
+
+    #[test]
+    fn bounded_read_and_atomic_write_enforce_limits() {
+        let dir = std::env::temp_dir().join(format!("viewrs_assoc_io_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("cache.tsv");
+
+        atomic_write_regular_file(&path, "TS\t123\njpg\t1\t1\tViewRS\n")
+            .expect("atomic write should succeed");
+        let text = read_text_file_bounded(&path, 128).expect("small file should read");
+        assert!(text.contains("ViewRS"));
+        assert!(
+            read_text_file_bounded(&path, 8).is_err(),
+            "oversized file must be rejected"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
