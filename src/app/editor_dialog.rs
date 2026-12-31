@@ -14,7 +14,7 @@ use gpui::{
 use super::ViewRsApp;
 use super::theme::{CropDragMode, ThemeMode, ThemePalette};
 use super::widgets::{editor_stepper_row, option_chip};
-use crate::decoder::{self, Rotation};
+use crate::decoder::Rotation;
 use crate::editor::{
     self, CropAspect, CropRect, EditAdjustments, ExportFormat, ExportSettings, ResizePreset,
 };
@@ -239,6 +239,7 @@ impl ViewRsApp {
         self.editor_pan_x = 0.0;
         self.editor_pan_y = 0.0;
         self.editor_saving = false;
+        self.editor_loading = false;
         self.editor_session_gen = self.editor_session_gen.wrapping_add(1);
         self.show_editor_dialog = true;
         cx.notify();
@@ -246,6 +247,9 @@ impl ViewRsApp {
 
     pub(super) fn open_editor_dialog(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
+        if self.editor_loading {
+            return;
+        }
         let source_path = self.files.get(self.current_index).cloned();
         let Some(path) = source_path.clone() else {
             let locale = self.locale();
@@ -254,7 +258,14 @@ impl ViewRsApp {
         };
         let turns = self.rotation_turns % 4;
         let displayed_full = if self.displayed_path.as_deref() == Some(path.as_path()) {
-            self.current_image.clone().filter(|image| !image.is_proxy)
+            self.current_image.clone().filter(|image| {
+                !image.is_proxy
+                    && image.strips.is_none()
+                    && image.tile_grid.is_none()
+                    && image.disk_tiff.is_none()
+                    && image.width == image.orig_width
+                    && image.height == image.orig_height
+            })
         } else {
             None
         };
@@ -284,6 +295,7 @@ impl ViewRsApp {
         self.editor_pan_x = 0.0;
         self.editor_pan_y = 0.0;
         self.editor_saving = false;
+        self.editor_loading = true;
         self.show_editor_dialog = true;
         let locale = self.locale();
         self.show_toast(locale.t(TextKey::EditorLoadingFullImage), false, cx);
@@ -291,15 +303,8 @@ impl ViewRsApp {
 
         let path_for_worker = path.clone();
         let task = cx.background_executor().spawn(async move {
-            let base_rgba = if let Some(image) = displayed_full {
-                Arc::new(image.to_rgba_image())
-            } else {
-                let mut full = decoder::decode_file_full(&path_for_worker).ok()?;
-                for _ in 0..turns {
-                    full = full.rotated(Rotation::Cw90);
-                }
-                Arc::new(full.to_rgba_image())
-            };
+            let rgba = Self::resolve_full_image_rgba(displayed_full, Some(path_for_worker), turns)?;
+            let base_rgba = Arc::new(rgba);
             let preview_base = Self::scaled_editor_preview_base(&base_rgba);
             let preview = editor::build_editor_preview(
                 &preview_base,
@@ -328,15 +333,16 @@ impl ViewRsApp {
                     if let Some((_, _, preview)) = result {
                         cx.drop_image(preview, None);
                     }
-                    if app.editor_session_gen == session_gen
-                        && app.show_editor_dialog
-                        && app.editor_base_rgba.is_none()
-                    {
-                        app.show_editor_dialog = false;
-                        cx.notify();
+                    if app.editor_session_gen == session_gen {
+                        app.editor_loading = false;
+                        if app.show_editor_dialog && app.editor_base_rgba.is_none() {
+                            app.show_editor_dialog = false;
+                            cx.notify();
+                        }
                     }
                     return;
                 }
+                app.editor_loading = false;
                 match result {
                     Some((base_rgba, preview_base, preview)) => {
                         app.install_editor_source(Some(path), base_rgba, preview_base, preview, cx);
@@ -345,7 +351,7 @@ impl ViewRsApp {
                     None => {
                         app.show_editor_dialog = false;
                         let locale = app.locale();
-                        app.show_toast(locale.t(TextKey::EditorNoImage), true, cx);
+                        app.show_toast(locale.t(TextKey::EditorLoadFullFailed), true, cx);
                         cx.notify();
                     }
                 }
@@ -358,6 +364,7 @@ impl ViewRsApp {
         if self.editor_saving {
             return;
         }
+        self.editor_loading = false;
         self.show_editor_dialog = false;
         self.editor_session_gen = self.editor_session_gen.wrapping_add(1);
         self.editor_crop_drag = None;
@@ -405,12 +412,17 @@ impl ViewRsApp {
     }
 
     fn copy_edited_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.editor_saving {
+            return;
+        }
         let Some(base) = self.editor_base_rgba.clone() else {
             return;
         };
         let edits = self.editor_edits;
-        let locale = self.locale();
         let session_gen = self.editor_session_gen;
+        self.editor_saving = true;
+        cx.notify();
+
         let task = cx.background_executor().spawn(async move {
             let edited = editor::apply_edits(&base, &edits, true);
             let img_data = ImageData {
@@ -424,29 +436,35 @@ impl ViewRsApp {
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(()) => {
-                    if !app.show_editor_dialog || app.editor_session_gen != session_gen {
-                        return;
+            let _ = this.update(cx, |app, cx| {
+                app.editor_saving = false;
+                let locale = app.locale();
+                match result {
+                    Ok(()) => {
+                        if !app.show_editor_dialog || app.editor_session_gen != session_gen {
+                            cx.notify();
+                            return;
+                        }
+                        app.editor_session_gen = app.editor_session_gen.wrapping_add(1);
+                        app.show_editor_dialog = false;
+                        app.editor_crop_drag = None;
+                        app.editor_zoom = EDITOR_MIN_ZOOM;
+                        app.editor_pan_x = 0.0;
+                        app.editor_pan_y = 0.0;
+                        if let Some(old) = app.editor_preview.take() {
+                            cx.drop_image(old, None);
+                        }
+                        app.editor_base_rgba = None;
+                        app.editor_preview_base = None;
+                        app.editor_source_path = None;
+                        app.show_toast(locale.t(TextKey::CommonImageCopied), false, cx);
+                        cx.notify();
                     }
-                    app.editor_session_gen = app.editor_session_gen.wrapping_add(1);
-                    app.show_editor_dialog = false;
-                    app.editor_crop_drag = None;
-                    app.editor_zoom = EDITOR_MIN_ZOOM;
-                    app.editor_pan_x = 0.0;
-                    app.editor_pan_y = 0.0;
-                    if let Some(old) = app.editor_preview.take() {
-                        cx.drop_image(old, None);
+                    Err(err) => {
+                        let msg = locale.fmt_clipboard_unavailable(&err);
+                        app.show_toast(msg, true, cx);
+                        cx.notify();
                     }
-                    app.editor_base_rgba = None;
-                    app.editor_preview_base = None;
-                    app.editor_source_path = None;
-                    app.show_toast(locale.t(TextKey::CommonImageCopied), false, cx);
-                    cx.notify();
-                }
-                Err(err) => {
-                    let msg = locale.fmt_clipboard_unavailable(&err);
-                    app.show_toast(msg, true, cx);
                 }
             });
         })

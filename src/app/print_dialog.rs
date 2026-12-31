@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, img, px, rgb, svg,
@@ -10,7 +11,7 @@ use gpui::{
 
 use super::theme::{ThemeMode, ThemePalette};
 use super::widgets::print_segment_btn;
-use super::{PICKER_PAGE_SIZE, ViewRsApp};
+use super::{PICKER_PAGE_SIZE, ViewRsApp, picker_page_range};
 use crate::decoder::DecodedImage;
 use crate::i18n::TextKey;
 use crate::print;
@@ -615,6 +616,9 @@ impl ViewRsApp {
                     palette,
                     cx.listener(|this, _, _, cx| {
                         this.print_show_picker = !this.print_show_picker;
+                        if this.print_show_picker {
+                            this.print_picker_page = this.current_index / PICKER_PAGE_SIZE;
+                        }
                         cx.notify();
                     }),
                 ));
@@ -740,10 +744,8 @@ impl ViewRsApp {
 
         let showing_picker_panel = self.print_show_picker && total_files >= 2;
         let right_panel = if showing_picker_panel {
-            let page_count = self.files.len().div_ceil(PICKER_PAGE_SIZE).max(1);
-            let page = self.print_picker_page.min(page_count - 1);
-            let window_start = page * PICKER_PAGE_SIZE;
-            let window_end = (window_start + PICKER_PAGE_SIZE).min(self.files.len());
+            let (page, total_pages, page_start, page_end) =
+                picker_page_range(total_files, self.print_picker_page, PICKER_PAGE_SIZE);
 
             let picker_header = div()
                 .flex_shrink_0()
@@ -863,7 +865,7 @@ impl ViewRsApp {
                 .flex_col()
                 .gap_1();
 
-            for idx in window_start..window_end {
+            for idx in page_start..page_end {
                 let Some(path) = self.files.get(idx) else {
                     continue;
                 };
@@ -957,84 +959,87 @@ impl ViewRsApp {
                 .child(picker_header)
                 .child(picker_list);
 
-            if page_count > 1 {
-                let prev_page = page.saturating_sub(1);
-                let next_page = (page + 1).min(page_count - 1);
-                let mut prev_btn = div()
-                    .id("print-picker-prev")
-                    .w(px(26.0))
-                    .h(px(26.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .rounded_md()
-                    .bg(rgb(palette.surface_bg))
-                    .border_1()
-                    .border_color(rgb(palette.border_color))
-                    .text_color(rgb(if page > 0 {
-                        palette.text_primary
-                    } else {
-                        palette.text_muted
-                    }))
-                    .child("‹");
-                if page > 0 {
-                    prev_btn = prev_btn
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(palette.hover_bg)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.print_picker_page = prev_page;
-                            cx.notify();
-                        }));
-                }
-                let mut next_btn = div()
-                    .id("print-picker-next")
-                    .w(px(26.0))
-                    .h(px(26.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .rounded_md()
-                    .bg(rgb(palette.surface_bg))
-                    .border_1()
-                    .border_color(rgb(palette.border_color))
-                    .text_color(rgb(if page + 1 < page_count {
-                        palette.text_primary
-                    } else {
-                        palette.text_muted
-                    }))
-                    .child("›");
-                if page + 1 < page_count {
-                    next_btn = next_btn
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(palette.hover_bg)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.print_picker_page = next_page;
-                            cx.notify();
-                        }));
-                }
+            if total_pages > 1 {
+                let has_prev = page > 0;
+                let has_next = page + 1 < total_pages;
                 picker_panel = picker_panel.child(
                     div()
                         .flex_shrink_0()
                         .px_4()
                         .py_2()
+                        .border_t_1()
+                        .border_color(rgb(palette.border_color))
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .border_t_1()
-                        .border_color(rgb(palette.border_color))
                         .text_xs()
                         .text_color(rgb(palette.text_muted))
-                        .child(prev_btn)
                         .child(format!(
-                            "{}–{} / {}",
-                            window_start + 1,
-                            window_end,
-                            self.files.len()
+                            "{}–{} / {} ({}/{})",
+                            page_start + 1,
+                            page_end,
+                            total_files,
+                            page + 1,
+                            total_pages
                         ))
-                        .child(next_btn),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .id("print-picker-prev-page")
+                                        .min_h(px(24.0))
+                                        .px_2p5()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .bg(rgb(palette.surface_bg))
+                                        .border_1()
+                                        .border_color(rgb(palette.border_color))
+                                        .flex()
+                                        .items_center()
+                                        .when(has_prev, |d| {
+                                            d.cursor_pointer()
+                                                .text_color(rgb(palette.text_primary))
+                                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.print_picker_page =
+                                                        this.print_picker_page.saturating_sub(1);
+                                                    cx.notify();
+                                                }))
+                                        })
+                                        .when(!has_prev, |d| d.opacity(0.45))
+                                        .child(locale.t(TextKey::CommonPrevPage)),
+                                )
+                                .child(
+                                    div()
+                                        .id("print-picker-next-page")
+                                        .min_h(px(24.0))
+                                        .px_2p5()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .bg(rgb(palette.surface_bg))
+                                        .border_1()
+                                        .border_color(rgb(palette.border_color))
+                                        .flex()
+                                        .items_center()
+                                        .when(has_next, |d| {
+                                            d.cursor_pointer()
+                                                .text_color(rgb(palette.text_primary))
+                                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.print_picker_page =
+                                                        (this.print_picker_page + 1)
+                                                            .min(total_pages - 1);
+                                                    cx.notify();
+                                                }))
+                                        })
+                                        .when(!has_next, |d| d.opacity(0.45))
+                                        .child(locale.t(TextKey::CommonNextPage)),
+                                ),
+                        ),
                 );
             }
 

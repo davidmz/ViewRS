@@ -202,7 +202,6 @@ impl Render for ViewRsApp {
             f32::from(win_vp.width).max(1.0),
             f32::from(win_vp.height).max(1.0),
         );
-        let locale = self.locale();
         let palette = self.theme.palette();
         let is_fullscreen = window.is_fullscreen();
         let reduce_motion = cx.reduce_motion();
@@ -817,15 +816,20 @@ impl Render for ViewRsApp {
                 self.clear_active_strip_tiles(cx);
             }
 
-            // 放大 > 105% 静止时调度后台 SIMD `CatmullRom` 双三次视口锐化层，消除 GPUI 2×2 双线性发虚。
+            // 放大 > 105% 静止时调度后台 SIMD `CatmullRom` 双三次视口锐化层，消除 GPUI 2×2 双线性发虚；
+            // 对挂载高清视口源的图片（超大未压缩 TIFF / 2D 瓦片网格 / 矢量 SVG 等），只要显示尺寸超过底图分辨率
+            // 或放大 > 105%，即按需直读/解压/矢量重绘当前屏幕可见区域。
             let mut sharp_overlay_draw: Option<(f32, f32, f32, f32, Arc<gpui::RenderImage>)> = None;
+            let has_hi_res_source = image.has_hi_res_viewport_source();
+            let upscaled_from_base = frame_w * scale > image.width as f32 * 1.02
+                || frame_h * scale > image.height as f32 * 1.02;
             let want_sharp_pass = self.loading_preview.is_none()
                 && image.animation.is_none()
-                && !image.is_proxy
+                && (!image.is_proxy || has_hi_res_source)
                 && self.zoom_anim.is_none()
                 && transition_raw.is_none()
                 && !self.is_dragging
-                && self.viewport.zoom() > 1.05;
+                && (self.viewport.zoom() > 1.05 || (has_hi_res_source && upscaled_from_base));
             if want_sharp_pass {
                 let vis_l = local_left.max(0.0);
                 let vis_t = local_top.max(0.0);
@@ -1089,45 +1093,59 @@ impl Render for ViewRsApp {
                 TOP_BAR_HEIGHT
             };
             let bottom_inset = self.bottom_stage_inset(is_fullscreen);
-            let file_name = self
-                .files
-                .get(self.current_index)
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let err_msg = self
-                .load_error
-                .clone()
-                .unwrap_or_else(|| locale.t(TextKey::ViewerLoadFailed).to_owned());
-            let mut err_stage = div()
-                .relative()
-                .size_full()
-                .pt(px(top_inset))
-                .pb(px(bottom_inset))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(palette.text_primary))
-                        .child(file_name),
-                )
-                .child(
-                    div()
-                        .max_w(px(460.0))
-                        .px_4()
-                        .text_xs()
-                        .text_color(rgb(palette.text_muted))
-                        .child(err_msg),
-                );
-            for button in self.render_stage_nav_buttons(palette, cx) {
-                err_stage = err_stage.child(button);
+            if let Some(err_msg) = self.load_error.clone() {
+                let err_msg = if err_msg.trim().is_empty() {
+                    self.locale().t(TextKey::ViewerLoadFailed).to_owned()
+                } else {
+                    err_msg
+                };
+                let file_name = self
+                    .files
+                    .get(self.current_index)
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut err_stage = div()
+                    .relative()
+                    .size_full()
+                    .pt(px(top_inset))
+                    .pb(px(bottom_inset))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(palette.text_primary))
+                            .child(file_name),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(460.0))
+                            .px_4()
+                            .text_xs()
+                            .text_color(rgb(palette.text_muted))
+                            .child(err_msg),
+                    );
+                for button in self.render_stage_nav_buttons(palette, cx) {
+                    err_stage = err_stage.child(button);
+                }
+                canvas = canvas.child(err_stage);
+            } else {
+                // 初始异步解码尚在进行中（如冷启动 AVIF / 预解码未就绪），保持空白舞台避免误闪加载失败提示。
+                let mut pending_stage = div()
+                    .relative()
+                    .size_full()
+                    .pt(px(top_inset))
+                    .pb(px(bottom_inset));
+                for button in self.render_stage_nav_buttons(palette, cx) {
+                    pending_stage = pending_stage.child(button);
+                }
+                canvas = canvas.child(pending_stage);
             }
-            canvas = canvas.child(err_stage);
         } else {
             canvas = canvas.child(self.render_empty_state(palette, cx));
         }

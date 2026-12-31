@@ -1,8 +1,8 @@
 //! 文件删除确认、原位重命名弹窗与中文 IME 文本输入支持。
 
-use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 use arboard::Clipboard;
 use gpui::{
@@ -12,8 +12,8 @@ use gpui::{
     rgb, svg,
 };
 
-use super::ViewRsApp;
 use super::theme::{ThemeMode, ThemePalette};
+use super::{ViewRsApp, shift_selection_after_remove};
 use crate::i18n::TextKey;
 
 impl ViewRsApp {
@@ -65,8 +65,8 @@ impl ViewRsApp {
                     || self.displayed_path.as_deref() == Some(path.as_path());
                 if let Some(idx) = self.files.iter().position(|p| p == &path) {
                     self.files.remove(idx);
-                    shift_selection_after_removal(&mut self.export_selected, idx);
-                    shift_selection_after_removal(&mut self.print_selected, idx);
+                    self.print_selected = shift_selection_after_remove(&self.print_selected, idx);
+                    self.export_selected = shift_selection_after_remove(&self.export_selected, idx);
                     if idx < self.current_index {
                         self.current_index -= 1;
                     } else if idx == self.current_index && self.current_index >= self.files.len() {
@@ -87,6 +87,10 @@ impl ViewRsApp {
                     let old = self.current_image.take();
                     self.drop_current_texture_if_replaced(old, None, cx);
                     self.metadata = None;
+                    self.print_selected.clear();
+                    self.export_selected.clear();
+                    self.print_preview_cursor = 0;
+                    self.export_preview_cursor = 0;
                     self.zoom_anim = None;
                     self.anim_generation = self.anim_generation.wrapping_add(1);
                     self.anim_frame_idx = 0;
@@ -101,6 +105,19 @@ impl ViewRsApp {
                     }
                     if self.current_index >= self.files.len() {
                         self.current_index = self.files.len() - 1;
+                    }
+                    if !self.print_selected.is_empty() {
+                        self.print_preview_cursor =
+                            self.print_preview_cursor.min(self.print_selected.len() - 1);
+                    } else {
+                        self.print_preview_cursor = 0;
+                    }
+                    if !self.export_selected.is_empty() {
+                        self.export_preview_cursor = self
+                            .export_preview_cursor
+                            .min(self.export_selected.len() - 1);
+                    } else {
+                        self.export_preview_cursor = 0;
                     }
                     if was_current {
                         self.rotation_turns = 0;
@@ -242,8 +259,16 @@ impl ViewRsApp {
         }
         if was_displayed {
             if let Some(cur_img) = self.current_image.as_ref().cloned() {
+                let updated = if cur_img.disk_tiff.is_some() {
+                    self.clear_sharp_viewport_tile(cx);
+                    let rebound = Arc::new(cur_img.with_disk_tiff_path(new_path.clone()));
+                    self.current_image = Some(Arc::clone(&rebound));
+                    rebound
+                } else {
+                    cur_img
+                };
                 self.cache
-                    .insert_rotated(new_path.clone(), self.rotation_turns % 4, cur_img);
+                    .insert_rotated(new_path.clone(), self.rotation_turns % 4, updated);
             }
             if let Some(thumb) = self.thumbs.get(&old_path) {
                 self.thumbs.insert(new_path.clone(), thumb);
@@ -873,16 +898,6 @@ impl ViewRsApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(panel)
     }
-}
-
-/// 列表移除某个下标后，同步重映射打印/导出选择集合：丢弃该下标，其后的下标全部前移一位。
-fn shift_selection_after_removal(selected: &mut BTreeSet<usize>, removed_idx: usize) {
-    *selected = selected
-        .iter()
-        .copied()
-        .filter(|&idx| idx != removed_idx)
-        .map(|idx| if idx > removed_idx { idx - 1 } else { idx })
-        .collect();
 }
 
 fn clamp_char_boundary(s: &str, byte_idx: usize) -> usize {

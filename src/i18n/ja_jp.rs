@@ -41,6 +41,8 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::CommonSettings => Some("設定"),
         TextKey::CommonPrevious => Some("前の画像 (←)"),
         TextKey::CommonNext => Some("次の画像 (→)"),
+        TextKey::CommonPrevPage => Some("前へ"),
+        TextKey::CommonNextPage => Some("次へ"),
         TextKey::CommonGotIt => Some("閉じる"),
         TextKey::CommonHide => Some("非表示"),
         TextKey::CommonAlways => Some("常時"),
@@ -372,6 +374,10 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::ViewerExitedFrameless => Some("枠なしモードを終了しました"),
         TextKey::ViewerAlwaysOnTopOn => Some("常に手前に表示します"),
         TextKey::ViewerAlwaysOnTopOff => Some("常に手前に表示を解除しました"),
+        TextKey::ViewerLoadFullForClipboardFailed => {
+            Some("コピー用のフル解像度画像を読み込めませんでした")
+        }
+        TextKey::EditorLoadFullFailed => Some("編集用のフル解像度画像を読み込めませんでした"),
         // Fork-specific extensions
         TextKey::FileUntitled => Some("無題"),
         TextKey::FileNoLongerExists => Some("ファイルが見つかりません"),

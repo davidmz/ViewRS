@@ -41,6 +41,8 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::CommonSettings => Some("Настройки"),
         TextKey::CommonPrevious => Some("Предыдущее (←)"),
         TextKey::CommonNext => Some("Следующее (→)"),
+        TextKey::CommonPrevPage => Some("Назад"),
+        TextKey::CommonNextPage => Some("Далее"),
         TextKey::CommonGotIt => Some("Понятно"),
         TextKey::CommonHide => Some("Скрыть"),
         TextKey::CommonAlways => Some("Всегда"),
@@ -374,6 +376,12 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::ViewerExitedFrameless => Some("Режим без рамки закрыт"),
         TextKey::ViewerAlwaysOnTopOn => Some("Окно поверх всех окон"),
         TextKey::ViewerAlwaysOnTopOff => Some("Закрепление поверх окон снято"),
+        TextKey::ViewerLoadFullForClipboardFailed => {
+            Some("Не удалось загрузить исходное изображение для копирования")
+        }
+        TextKey::EditorLoadFullFailed => {
+            Some("Не удалось загрузить исходное изображение для редактирования")
+        }
         // Fork-specific extensions
         TextKey::FileUntitled => Some("Без имени"),
         TextKey::FileNoLongerExists => Some("Файл не найден, удалить в корзину нельзя"),

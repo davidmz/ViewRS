@@ -41,6 +41,8 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::CommonSettings => Some("設定"),
         TextKey::CommonPrevious => Some("上一張（←）"),
         TextKey::CommonNext => Some("下一張（→）"),
+        TextKey::CommonPrevPage => Some("上一頁"),
+        TextKey::CommonNextPage => Some("下一頁"),
         TextKey::CommonGotIt => Some("知道了"),
         TextKey::CommonHide => Some("隱藏"),
         TextKey::CommonAlways => Some("常駐"),
@@ -366,6 +368,8 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::ViewerExitedFrameless => Some("已退出貼圖模式"),
         TextKey::ViewerAlwaysOnTopOn => Some("視窗已置頂"),
         TextKey::ViewerAlwaysOnTopOff => Some("已取消置頂"),
+        TextKey::ViewerLoadFullForClipboardFailed => Some("無法讀取完整圖片以供複製"),
+        TextKey::EditorLoadFullFailed => Some("無法載入完整影像以進行編輯"),
         // Fork-specific extensions
         TextKey::FileUntitled => Some("未命名"),
         TextKey::FileNoLongerExists => Some("檔案已不存在，無法移至資源回收筒"),

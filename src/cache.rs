@@ -233,6 +233,11 @@ impl ImageCache {
         }
     }
 
+    /// 将后台预解码完成的原方向图片直接写入缓存，供冷启动零延迟命中。
+    pub fn insert_decoded(&self, path: PathBuf, decoded: Arc<DecodedImage>) {
+        self.insert_rotated(path, 0, decoded);
+    }
+
     /// 同步获取或解码指定路径（原始方向 0°）的图片。
     pub fn get_or_decode(&self, path: &Path) -> Result<Arc<DecodedImage>, DecodeError> {
         if let Some(cached) = self.get_rotated(path, 0) {

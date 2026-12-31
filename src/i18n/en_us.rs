@@ -37,6 +37,8 @@ pub const fn lookup(key: TextKey) -> &'static str {
         TextKey::CommonSettings => "Settings",
         TextKey::CommonPrevious => "Previous (←)",
         TextKey::CommonNext => "Next (→)",
+        TextKey::CommonPrevPage => "Prev",
+        TextKey::CommonNextPage => "Next",
         TextKey::CommonGotIt => "Got it",
         TextKey::CommonHide => "Hide",
         TextKey::CommonAlways => "Always",
@@ -364,6 +366,8 @@ pub const fn lookup(key: TextKey) -> &'static str {
         TextKey::ViewerExitedFrameless => "Exited frameless mode",
         TextKey::ViewerAlwaysOnTopOn => "Always on top enabled",
         TextKey::ViewerAlwaysOnTopOff => "Always on top disabled",
+        TextKey::ViewerLoadFullForClipboardFailed => "Unable to load full image for clipboard",
+        TextKey::EditorLoadFullFailed => "Unable to load full image for editing",
         // Fork-specific extensions
         TextKey::FileUntitled => "Untitled",
         TextKey::FileNoLongerExists => "The file no longer exists",

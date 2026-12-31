@@ -37,6 +37,8 @@ pub enum TextKey {
     CommonSettings,
     CommonPrevious,
     CommonNext,
+    CommonPrevPage,
+    CommonNextPage,
     CommonGotIt,
     CommonHide,
     CommonAlways,
@@ -420,6 +422,8 @@ pub enum TextKey {
     ViewerExitedFrameless,
     ViewerAlwaysOnTopOn,
     ViewerAlwaysOnTopOff,
+    ViewerLoadFullForClipboardFailed,
+    EditorLoadFullFailed,
 
     // Fork-specific extensions
     FileUntitled,
@@ -516,6 +520,8 @@ pub const ALL: &[TextKey] = &[
     TextKey::CommonSettings,
     TextKey::CommonPrevious,
     TextKey::CommonNext,
+    TextKey::CommonPrevPage,
+    TextKey::CommonNextPage,
     TextKey::CommonGotIt,
     TextKey::CommonHide,
     TextKey::CommonAlways,
@@ -839,6 +845,8 @@ pub const ALL: &[TextKey] = &[
     TextKey::ViewerExitedFrameless,
     TextKey::ViewerAlwaysOnTopOn,
     TextKey::ViewerAlwaysOnTopOff,
+    TextKey::ViewerLoadFullForClipboardFailed,
+    TextKey::EditorLoadFullFailed,
     // Fork-specific extensions
     TextKey::FileUntitled,
     TextKey::FileNoLongerExists,

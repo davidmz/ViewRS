@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use arboard::{Clipboard, ImageData};
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, img, px, rgb, svg,
@@ -12,7 +13,7 @@ use gpui::{
 
 use super::theme::{ThemeMode, ThemePalette};
 use super::widgets::option_chip;
-use super::{PICKER_PAGE_SIZE, ViewRsApp};
+use super::{PICKER_PAGE_SIZE, ViewRsApp, picker_page_range};
 use crate::decoder::{self, DecodedImage, Rotation};
 use crate::editor::{self, EditAdjustments, ExportFormat, ExportSettings, ResizePreset};
 use crate::i18n::TextKey;
@@ -171,6 +172,9 @@ impl ViewRsApp {
     }
 
     fn copy_export_preview_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.export_submitting {
+            return;
+        }
         enum Source {
             Editor(Arc<image::RgbaImage>, editor::EditAdjustments),
             Decoded(Arc<DecodedImage>),
@@ -184,7 +188,14 @@ impl ViewRsApp {
         } else if let Some(image) = self
             .export_preview_image
             .as_ref()
-            .filter(|image| !image.is_proxy)
+            .filter(|image| {
+                !image.is_proxy
+                    && image.strips.is_none()
+                    && image.tile_grid.is_none()
+                    && image.disk_tiff.is_none()
+                    && image.width == image.orig_width
+                    && image.height == image.orig_height
+            })
             .cloned()
         {
             Some(Source::Decoded(image))
@@ -211,19 +222,20 @@ impl ViewRsApp {
         };
         let resize = self.export_settings.resize;
         let from_editor = self.export_from_editor;
-        let locale = self.locale();
         let preview_gen = self.export_preview_gen;
+        self.export_submitting = true;
+        cx.notify();
+
         let task = cx.background_executor().spawn(async move {
             let rgba = match source {
-                Source::Editor(base, edits) => editor::apply_edits(&base, &edits, true),
-                Source::Decoded(image) => image.to_rgba_image(),
+                Source::Editor(base, edits) => Some(editor::apply_edits(&base, &edits, true)),
+                Source::Decoded(image) => Self::resolve_full_image_rgba(Some(image), None, 0),
                 Source::File { path, turns } => {
-                    let mut full = decoder::decode_file_full(&path).ok()?;
-                    for _ in 0..turns {
-                        full = full.rotated(Rotation::Cw90);
-                    }
-                    full.to_rgba_image()
+                    Self::resolve_full_image_rgba(None, Some(path), turns)
                 }
+            };
+            let Some(rgba) = rgba else {
+                return Ok(false);
             };
             let (tw, th) = resize.target_dimensions(rgba.width(), rgba.height());
             let final_rgba = if (tw, th) != (rgba.width(), rgba.height()) {
@@ -236,23 +248,22 @@ impl ViewRsApp {
                 height: final_rgba.height() as usize,
                 bytes: Cow::Borrowed(final_rgba.as_raw()),
             };
-            Some(
-                Clipboard::new()
-                    .and_then(|mut cb| cb.set_image(img_data))
-                    .map_err(|err| err.to_string()),
-            )
+            Clipboard::new()
+                .and_then(|mut cb| cb.set_image(img_data))
+                .map(|()| true)
+                .map_err(|err| err.to_string())
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
-                let Some(result) = result else {
-                    return;
-                };
+                app.export_submitting = false;
                 if !app.show_export_dialog || app.export_preview_gen != preview_gen {
+                    cx.notify();
                     return;
                 }
+                let locale = app.locale();
                 match result {
-                    Ok(()) => {
+                    Ok(true) => {
                         app.export_preview_gen = app.export_preview_gen.wrapping_add(1);
                         app.show_export_dialog = false;
                         app.export_from_editor = false;
@@ -270,9 +281,18 @@ impl ViewRsApp {
                         app.show_toast(locale.t(TextKey::CommonImageCopied), false, cx);
                         cx.notify();
                     }
+                    Ok(false) => {
+                        app.show_toast(
+                            locale.t(TextKey::ViewerLoadFullForClipboardFailed),
+                            true,
+                            cx,
+                        );
+                        cx.notify();
+                    }
                     Err(err) => {
                         let msg = locale.fmt_clipboard_unavailable(&err);
                         app.show_toast(msg, true, cx);
+                        cx.notify();
                     }
                 }
             });
@@ -310,7 +330,14 @@ impl ViewRsApp {
                     if idx == self.current_index && turns != 0 {
                         let displayed_full =
                             if self.displayed_path.as_deref() == Some(path.as_path()) {
-                                self.current_image.clone().filter(|image| !image.is_proxy)
+                                self.current_image.clone().filter(|image| {
+                                    !image.is_proxy
+                                        && image.strips.is_none()
+                                        && image.tile_grid.is_none()
+                                        && image.disk_tiff.is_none()
+                                        && image.width == image.orig_width
+                                        && image.height == image.orig_height
+                                })
                             } else {
                                 None
                             };
@@ -565,15 +592,16 @@ impl ViewRsApp {
                         palette,
                         cx.listener(|this, _, _, cx| {
                             this.export_show_picker = !this.export_show_picker;
+                            if this.export_show_picker {
+                                this.export_picker_page = this.current_index / PICKER_PAGE_SIZE;
+                            }
                             cx.notify();
                         }),
                     )),
             );
             if self.export_show_picker {
-                let page_count = self.files.len().div_ceil(PICKER_PAGE_SIZE).max(1);
-                let page = self.export_picker_page.min(page_count - 1);
-                let window_start = page * PICKER_PAGE_SIZE;
-                let window_end = (window_start + PICKER_PAGE_SIZE).min(self.files.len());
+                let (page, total_pages, page_start, page_end) =
+                    picker_page_range(total_files, self.export_picker_page, PICKER_PAGE_SIZE);
                 // 不再设置内层 `max_h` 与独立滚动，避免与外层 `export-left-panel` 发生双重滚动打架。
                 let mut list = div()
                     .id("export-file-picker")
@@ -585,73 +613,90 @@ impl ViewRsApp {
                     .bg(rgb(palette.canvas_bg))
                     .border_1()
                     .border_color(rgb(palette.border_color));
-                if page_count > 1 {
-                    let prev_page = page.saturating_sub(1);
-                    let next_page = (page + 1).min(page_count - 1);
-                    let mut prev_btn = div()
-                        .id("exp-picker-prev")
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(palette.border_color))
-                        .text_color(rgb(if page > 0 {
-                            palette.text_primary
-                        } else {
-                            palette.text_muted
-                        }))
-                        .child("‹");
-                    if page > 0 {
-                        prev_btn = prev_btn
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.export_picker_page = prev_page;
-                                cx.notify();
-                            }));
-                    }
-                    let mut next_btn = div()
-                        .id("exp-picker-next")
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(palette.border_color))
-                        .text_color(rgb(if page + 1 < page_count {
-                            palette.text_primary
-                        } else {
-                            palette.text_muted
-                        }))
-                        .child("›");
-                    if page + 1 < page_count {
-                        next_btn = next_btn
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.export_picker_page = next_page;
-                                cx.notify();
-                            }));
-                    }
+                if total_pages > 1 {
+                    let has_prev = page > 0;
+                    let has_next = page + 1 < total_pages;
                     list = list.child(
                         div()
+                            .pb_1()
+                            .mb_1()
+                            .border_b_1()
+                            .border_color(rgb(palette.border_color))
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .px_2()
-                            .py_1()
+                            .text_xs()
                             .text_color(rgb(palette.text_muted))
-                            .child(prev_btn)
                             .child(format!(
-                                "{}–{} / {}",
-                                window_start + 1,
-                                window_end,
-                                self.files.len()
+                                "{}–{} / {} ({}/{})",
+                                page_start + 1,
+                                page_end,
+                                total_files,
+                                page + 1,
+                                total_pages
                             ))
-                            .child(next_btn),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id("export-picker-prev-page")
+                                            .min_h(px(22.0))
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .bg(rgb(palette.surface_bg))
+                                            .border_1()
+                                            .border_color(rgb(palette.border_color))
+                                            .flex()
+                                            .items_center()
+                                            .when(has_prev, |d| {
+                                                d.cursor_pointer()
+                                                    .text_color(rgb(palette.text_primary))
+                                                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.export_picker_page = this
+                                                            .export_picker_page
+                                                            .saturating_sub(1);
+                                                        cx.notify();
+                                                    }))
+                                            })
+                                            .when(!has_prev, |d| d.opacity(0.45))
+                                            .child(locale.t(TextKey::CommonPrevPage)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("export-picker-next-page")
+                                            .min_h(px(22.0))
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .bg(rgb(palette.surface_bg))
+                                            .border_1()
+                                            .border_color(rgb(palette.border_color))
+                                            .flex()
+                                            .items_center()
+                                            .when(has_next, |d| {
+                                                d.cursor_pointer()
+                                                    .text_color(rgb(palette.text_primary))
+                                                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.export_picker_page =
+                                                            (this.export_picker_page + 1)
+                                                                .min(total_pages - 1);
+                                                        cx.notify();
+                                                    }))
+                                            })
+                                            .when(!has_next, |d| d.opacity(0.45))
+                                            .child(locale.t(TextKey::CommonNextPage)),
+                                    ),
+                            ),
                     );
                 }
-                for idx in window_start..window_end {
+                for idx in page_start..page_end {
                     let Some(path) = self.files.get(idx) else {
                         continue;
                     };

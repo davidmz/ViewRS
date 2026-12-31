@@ -48,12 +48,12 @@ use crate::metadata::ImageMetadata;
 use crate::ocr::{OcrLanguage, OcrLineBox};
 use crate::print;
 use crate::scanner;
-use crate::settings::{self, AppSettings, ToolbarWakeMode, TransitionMode};
+use crate::settings::{AppSettings, ToolbarWakeMode, TransitionMode};
 use crate::updater::{self, UpdateInfo};
 use crate::viewer::Viewport;
 
-/// 打印/导出选择器每页展示的文件数量。
-const PICKER_PAGE_SIZE: usize = 200;
+/// 打印/导出「自选」列表每页渲染上限（防止数千张图的目录一次性构建过多节点）。
+pub(super) const PICKER_PAGE_SIZE: usize = 200;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct SharpViewportKey {
@@ -192,7 +192,9 @@ pub struct ViewRsApp {
     editor_pan_x: f32,
     editor_pan_y: f32,
     editor_saving: bool,
+    editor_loading: bool,
     editor_session_gen: u64,
+    clipboard_copying: bool,
     show_assoc_dialog: bool,
     show_sort_dropdown: bool,
     assoc_loading: bool,
@@ -252,8 +254,8 @@ impl ViewRsApp {
         Locale::resolve(self.settings.language)
     }
 
-    /// 创建主视图，可选传入启动时命令行指定的图片或目录路径。
-    pub fn new(initial_path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// 创建主视图（零磁盘阻塞，立即完成轻量状态构造以让系统消息循环毫秒级就绪）。
+    pub fn new(settings: AppSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cache = ImageCache::default();
         let preloader = Preloader::new(cache.clone());
         let thumbs = ThumbnailCache::default();
@@ -263,7 +265,6 @@ impl ViewRsApp {
         let rename_focus = cx.focus_handle();
         let viewport_size = current_viewport_size(window);
         let display_scale_factor = window.scale_factor().max(1.0);
-        let settings = settings::load_settings();
         let theme = if settings.dark_theme {
             ThemeMode::Dark
         } else {
@@ -400,7 +401,9 @@ impl ViewRsApp {
             editor_pan_x: 0.0,
             editor_pan_y: 0.0,
             editor_saving: false,
+            editor_loading: false,
             editor_session_gen: 0,
+            clipboard_copying: false,
             show_assoc_dialog: false,
             show_sort_dropdown: false,
             assoc_loading: false,
@@ -445,9 +448,6 @@ impl ViewRsApp {
         if updater::consume_just_upgraded_version().is_some() {
             app.show_whats_new = true;
         }
-        if let Some(path) = initial_path {
-            app.open_path(&path, window, cx);
-        }
         app.schedule_auto_update_check(cx);
 
         let weak = cx.entity().downgrade();
@@ -462,6 +462,23 @@ impl ViewRsApp {
 
         window.focus(&app.focus_handle, cx);
         app
+    }
+
+    /// 注入冷启动阶段后台并行预解码完成的图片，避免首次 `open_path` 阻塞主线程。
+    pub fn seed_predecoded(&self, path: PathBuf, decoded: Arc<DecodedImage>) {
+        self.cache.insert_decoded(path, decoded);
+    }
+
+    /// 当前窗口是否已打开任何图片文件。
+    #[must_use]
+    pub fn has_open_files(&self) -> bool {
+        !self.files.is_empty()
+    }
+
+    /// 当前目录扫描世代号（用于防止冷启动预解码完成后覆盖用户在启动期间触发的打开操作）。
+    #[must_use]
+    pub fn scan_generation(&self) -> u64 {
+        self.scan_generation
     }
 
     /// 打开指定图片或文件夹路径（错峰异步扫描，确保数万文件超大目录也能毫秒级首图秒开）。
@@ -984,8 +1001,10 @@ impl ViewRsApp {
             return;
         }
 
-        // 2) 首次开图（画布尚无图）：同步快速解码，避免首帧空白闪烁。
-        if self.current_image.is_none() {
+        // 2) 首次开图（画布尚无图）：常规光栅图同步快速解码，避免首帧空白闪烁。
+        //    AVIF 走系统 WinRT/ImageIO，禁止在 Windows STA 主线程同步 `.join()` 以防死锁无响应，
+        //    冷启动直接走下方后台异步解码路径。
+        if self.current_image.is_none() && !is_avif_path(&path) {
             self.loading_preview = None;
             match self.cache.get_or_decode(&path) {
                 Ok(decoded) => {
@@ -1607,50 +1626,74 @@ impl ViewRsApp {
         cx.notify();
     }
 
+    /// 在后台线程解析完整 RGBA 图像（若传入图像是代理或分条大图，则重新完整解码并应用旋转）。
+    pub(super) fn resolve_full_image_rgba(
+        image: Option<Arc<DecodedImage>>,
+        path: Option<PathBuf>,
+        rotation_turns: u8,
+    ) -> Option<image::RgbaImage> {
+        if let Some(image) = image.filter(|img| {
+            !img.is_proxy
+                && img.strips.is_none()
+                && img.tile_grid.is_none()
+                && img.disk_tiff.is_none()
+                && img.width == img.orig_width
+                && img.height == img.orig_height
+        }) {
+            return Some(image.to_rgba_image());
+        }
+        let path = path?;
+        let mut full = decoder::decode_file_full(&path).ok()?;
+        let turns = rotation_turns % 4;
+        for _ in 0..turns {
+            full = full.rotated(Rotation::Cw90);
+        }
+        Some(full.to_rgba_image())
+    }
+
     fn copy_current_to_clipboard(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
+        if self.clipboard_copying {
+            return;
+        }
         let Some(path) = self.files.get(self.current_index).cloned() else {
             return;
         };
         let turns = self.rotation_turns % 4;
         let displayed_full = if self.displayed_path.as_deref() == Some(path.as_path()) {
-            self.current_image.clone().filter(|image| {
-                !image.is_proxy
-                    && image.strips.is_none()
-                    && image.width == image.orig_width
-                    && image.height == image.orig_height
-            })
+            self.current_image.clone()
         } else {
             None
         };
-        let locale = self.locale();
+        self.clipboard_copying = true;
+
         let task = cx.background_executor().spawn(async move {
-            let image = match displayed_full {
-                Some(image) => image,
-                None => {
-                    let mut full = decoder::decode_file_full(&path).ok()?;
-                    for _ in 0..turns {
-                        full = full.rotated(Rotation::Cw90);
-                    }
-                    Arc::new(full)
-                }
+            let Some(rgba) = Self::resolve_full_image_rgba(displayed_full, Some(path), turns)
+            else {
+                return Ok(false);
             };
-            let rgba = image.to_rgba_image();
             let img_data = ImageData {
                 width: rgba.width() as usize,
                 height: rgba.height() as usize,
                 bytes: Cow::Borrowed(rgba.as_raw()),
             };
-            Some(Clipboard::new().and_then(|mut cb| cb.set_image(img_data)))
+            Clipboard::new()
+                .and_then(|mut cb| cb.set_image(img_data))
+                .map(|()| true)
+                .map_err(|err| err.to_string())
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
-                let Some(result) = result else {
-                    return;
-                };
+                app.clipboard_copying = false;
+                let locale = app.locale();
                 match result {
-                    Ok(()) => app.show_toast(locale.t(TextKey::CommonImageCopied), false, cx),
+                    Ok(true) => app.show_toast(locale.t(TextKey::CommonImageCopied), false, cx),
+                    Ok(false) => app.show_toast(
+                        locale.t(TextKey::ViewerLoadFullForClipboardFailed),
+                        true,
+                        cx,
+                    ),
                     Err(err) => {
                         log::warn!("复制图片到剪贴板失败: {err}");
                         let msg = locale.fmt_clipboard_unavailable(&err);
@@ -1676,5 +1719,85 @@ impl ViewRsApp {
         {
             meta.load_details(path);
         }
+    }
+}
+
+fn is_avif_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("avif"))
+}
+
+/// 计算分页器的 `(clamped_page, total_pages, start_idx, end_idx)`。
+#[must_use]
+pub(super) fn picker_page_range(
+    total_items: usize,
+    requested_page: usize,
+    page_size: usize,
+) -> (usize, usize, usize, usize) {
+    let per_page = page_size.max(1);
+    if total_items == 0 {
+        return (0, 1, 0, 0);
+    }
+    let total_pages = total_items.div_ceil(per_page);
+    let page = requested_page.min(total_pages - 1);
+    let start = page * per_page;
+    let end = (start + per_page).min(total_items);
+    (page, total_pages, start, end)
+}
+
+/// 删除 `removed_idx` 后同步平移有序选中下标集合（移除被删项并令其后下标减 1）。
+#[must_use]
+pub(super) fn shift_selection_after_remove(
+    selected: &BTreeSet<usize>,
+    removed_idx: usize,
+) -> BTreeSet<usize> {
+    selected
+        .iter()
+        .copied()
+        .filter_map(|idx| match idx.cmp(&removed_idx) {
+            std::cmp::Ordering::Less => Some(idx),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(idx - 1),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_avif_path_matches_case_insensitively() {
+        assert!(is_avif_path(Path::new("photo.avif")));
+        assert!(is_avif_path(Path::new("photo.AVIF")));
+        assert!(is_avif_path(Path::new("/tmp/dir/a.AvIf")));
+        assert!(!is_avif_path(Path::new("photo.png")));
+        assert!(!is_avif_path(Path::new("avif")));
+        assert!(!is_avif_path(Path::new("photo.avif.jpg")));
+    }
+
+    #[test]
+    fn shift_selection_after_remove_drops_deleted_and_shifts_trailing() {
+        let selected: BTreeSet<usize> = [0, 2, 3, 5].into_iter().collect();
+        assert_eq!(
+            shift_selection_after_remove(&selected, 2),
+            [0, 2, 4].into_iter().collect()
+        );
+        assert_eq!(
+            shift_selection_after_remove(&selected, 0),
+            [1, 2, 4].into_iter().collect()
+        );
+        assert_eq!(shift_selection_after_remove(&selected, 10), selected);
+    }
+
+    #[test]
+    fn picker_page_range_clamps_bounds_and_slices_large_lists() {
+        assert_eq!(picker_page_range(0, 3, 200), (0, 1, 0, 0));
+        assert_eq!(picker_page_range(120, 0, 200), (0, 1, 0, 120));
+        assert_eq!(picker_page_range(550, 0, 200), (0, 3, 0, 200));
+        assert_eq!(picker_page_range(550, 1, 200), (1, 3, 200, 400));
+        assert_eq!(picker_page_range(550, 99, 200), (2, 3, 400, 550));
+        assert_eq!(picker_page_range(5, 0, 0), (0, 5, 0, 1));
     }
 }
