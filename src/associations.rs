@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::i18n::Locale;
+use crate::i18n::{Locale, TextKey};
 use crate::raw_preview;
 use crate::scanner;
 use crate::settings;
@@ -22,24 +22,12 @@ use crate::settings;
 #[must_use]
 pub fn localize_handler_name(raw: &str, locale: Locale) -> &str {
     match raw {
-        "照片" => locale.pick("照片", "相片", "Photos", "フォト", "Фото"),
-        "画图" => locale.pick("画图", "小畫家", "Paint", "ペイント", "Paint"),
-        "未设置" => locale.pick("未设置", "未設定", "Not set", "未設定", "Не задано"),
-        "未检测" => locale.pick("未检测", "未偵測", "Not checked", "未確認", "Не проверено"),
-        "Windows 应用" => locale.pick(
-            "Windows 应用",
-            "Windows 應用程式",
-            "Windows app",
-            "Windows アプリ",
-            "Приложение Windows",
-        ),
-        "请在访达设置" => locale.pick(
-            "请在访达设置",
-            "請在 Finder 中設定",
-            "Set in Finder",
-            "Finder で設定",
-            "Настроить в Finder",
-        ),
+        "照片" => locale.t(TextKey::AssocAppPhotos),
+        "画图" => locale.t(TextKey::AssocAppPaint),
+        "未设置" => locale.t(TextKey::AssocAppNotSet),
+        "未检测" => locale.t(TextKey::AssocAppNotChecked),
+        "Windows 应用" => locale.t(TextKey::AssocAppWindows),
+        "请在访达设置" => locale.t(TextKey::AssocSetInFinder),
         other => other,
     }
 }

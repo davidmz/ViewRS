@@ -18,7 +18,7 @@ use crate::decoder::{self, Rotation};
 use crate::editor::{
     self, CropAspect, CropRect, EditAdjustments, ExportFormat, ExportSettings, ResizePreset,
 };
-use crate::i18n::Locale;
+use crate::i18n::TextKey;
 
 /// 编辑器预览图最长边上限（提高至 2048px，支持放大 4×–8× 精准裁剪时仍保持清晰）。
 const EDITOR_PREVIEW_MAX_EDGE: u32 = 2048;
@@ -249,17 +249,7 @@ impl ViewRsApp {
         let source_path = self.files.get(self.current_index).cloned();
         let Some(path) = source_path.clone() else {
             let locale = self.locale();
-            self.show_toast(
-                locale.pick(
-                    "暂无可编辑的图片",
-                    "暫無可編輯的圖片",
-                    "No image to edit",
-                    "編集できる画像がありません",
-                    "Нет изображения для редактирования",
-                ),
-                true,
-                cx,
-            );
+            self.show_toast(locale.t(TextKey::EditorNoImage), true, cx);
             return;
         };
         let turns = self.rotation_turns % 4;
@@ -296,17 +286,7 @@ impl ViewRsApp {
         self.editor_saving = false;
         self.show_editor_dialog = true;
         let locale = self.locale();
-        self.show_toast(
-            locale.pick(
-                "正在加载原图…",
-                "正在載入原圖…",
-                "Loading full-resolution image…",
-                "元の画像を読み込んでいます…",
-                "Загрузка исходного изображения…",
-            ),
-            false,
-            cx,
-        );
+        self.show_toast(locale.t(TextKey::EditorLoadingFullImage), false, cx);
         cx.notify();
 
         let path_for_worker = path.clone();
@@ -365,17 +345,7 @@ impl ViewRsApp {
                     None => {
                         app.show_editor_dialog = false;
                         let locale = app.locale();
-                        app.show_toast(
-                            locale.pick(
-                                "暂无可编辑的图片",
-                                "暫無可編輯的圖片",
-                                "No image to edit",
-                                "編集できる画像がありません",
-                                "Нет изображения для редактирования",
-                            ),
-                            true,
-                            cx,
-                        );
+                        app.show_toast(locale.t(TextKey::EditorNoImage), true, cx);
                         cx.notify();
                     }
                 }
@@ -471,27 +441,11 @@ impl ViewRsApp {
                     app.editor_base_rgba = None;
                     app.editor_preview_base = None;
                     app.editor_source_path = None;
-                    app.show_toast(
-                        locale.pick(
-                            "已复制图片",
-                            "已複製圖片",
-                            "Image copied",
-                            "画像をコピーしました",
-                            "Изображение скопировано",
-                        ),
-                        false,
-                        cx,
-                    );
+                    app.show_toast(locale.t(TextKey::CommonImageCopied), false, cx);
                     cx.notify();
                 }
                 Err(err) => {
-                    let msg = match locale {
-                        Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
-                        Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
-                        Locale::EnUs => format!("Clipboard unavailable: {err}"),
-                        Locale::JaJp => format!("クリップボードを利用できません：{err}"),
-                        Locale::RuRu => format!("Буфер обмена недоступен: {err}"),
-                    };
+                    let msg = locale.fmt_clipboard_unavailable(&err);
                     app.show_toast(msg, true, cx);
                 }
             });
@@ -539,9 +493,7 @@ impl ViewRsApp {
                         let name = dest
                             .file_name()
                             .and_then(|s| s.to_str())
-                            .unwrap_or_else(|| {
-                                locale.pick("图片", "圖片", "image", "画像", "изображение")
-                            })
+                            .unwrap_or_else(|| locale.t(TextKey::CommonImageNoun))
                             .to_owned();
                         app.show_editor_dialog = false;
                         app.editor_crop_drag = None;
@@ -562,22 +514,10 @@ impl ViewRsApp {
                             if app.show_filmstrip && app.files.len() >= 2 {
                                 app.thumb_loader.schedule(&app.files, app.current_index);
                             }
-                            let msg = match locale {
-                                Locale::ZhCn => format!("已覆盖保存：{name}"),
-                                Locale::ZhTw => format!("已覆蓋儲存：{name}"),
-                                Locale::EnUs => format!("Saved (overwritten): {name}"),
-                                Locale::JaJp => format!("上書き保存しました：{name}"),
-                                Locale::RuRu => format!("Сохранено с перезаписью: {name}"),
-                            };
+                            let msg = locale.fmt_saved_overwritten(&name);
                             app.show_toast(msg, false, cx);
                         } else {
-                            let msg = match locale {
-                                Locale::ZhCn => format!("已保存：{name}"),
-                                Locale::ZhTw => format!("已儲存：{name}"),
-                                Locale::EnUs => format!("Saved: {name}"),
-                                Locale::JaJp => format!("保存しました：{name}"),
-                                Locale::RuRu => format!("Сохранено: {name}"),
-                            };
+                            let msg = locale.fmt_saved(&name);
                             app.show_toast(msg, false, cx);
                         }
                     }
@@ -718,263 +658,211 @@ impl ViewRsApp {
             ));
         }
 
-        let left =
-            div()
-                .id("editor-left-panel")
-                .w(px(left_w))
-                .flex_shrink_0()
-                .overflow_y_scroll()
-                .border_r_1()
-                .border_color(rgb(palette.border_color))
-                .px_5()
-                .py_4()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(div().text_color(rgb(palette.text_muted)).child(
-                                    locale.pick("裁剪", "裁剪", "Crop", "切り抜き", "Обрезка"),
-                                ))
-                                .child(
-                                    div()
-                                        .id("ed-reset-crop")
-                                        .text_color(rgb(palette.accent))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.editor_edits.crop_aspect = CropAspect::Free;
-                                            this.editor_edits.crop = CropRect::full();
-                                            cx.notify();
-                                        }))
-                                        .child(locale.pick(
-                                            "重置裁剪",
-                                            "重設裁剪",
-                                            "Reset Crop",
-                                            "切り抜きリセット",
-                                            "Сбросить обрезку",
-                                        )),
-                                ),
-                        )
-                        .child(aspect_row_1)
-                        .child(aspect_row_2),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_color(rgb(palette.text_muted)).child(locale.pick(
-                            "旋转与翻转",
-                            "旋轉與翻轉",
-                            "Rotate & Flip",
-                            "回転と反転",
-                            "Поворот и отражение",
-                        )))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(option_chip(
-                                    "ed-flip-h",
-                                    locale.pick(
-                                        "水平翻转",
-                                        "水平翻轉",
-                                        "Flip H",
-                                        "左右反転",
-                                        "По горизонтали",
-                                    ),
-                                    edits.flip_h,
-                                    palette,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.editor_edits.flip_h = !this.editor_edits.flip_h;
-                                        this.refresh_editor_preview(cx);
-                                    }),
-                                ))
-                                .child(option_chip(
-                                    "ed-flip-v",
-                                    locale.pick(
-                                        "垂直翻转",
-                                        "垂直翻轉",
-                                        "Flip V",
-                                        "上下反転",
-                                        "По вертикали",
-                                    ),
-                                    edits.flip_v,
-                                    palette,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.editor_edits.flip_v = !this.editor_edits.flip_v;
-                                        this.refresh_editor_preview(cx);
-                                    }),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(option_chip(
-                                    "ed-rot-ccw",
-                                    locale.pick(
-                                        "左转 90°",
-                                        "左轉 90°",
-                                        "Left 90°",
-                                        "左 90°",
-                                        "Влево 90°",
-                                    ),
-                                    false,
-                                    palette,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.editor_rotate_90(Rotation::Ccw90, cx);
-                                    }),
-                                ))
-                                .child(option_chip(
-                                    "ed-rot-cw",
-                                    locale.pick(
-                                        "右转 90°",
-                                        "右轉 90°",
-                                        "Right 90°",
-                                        "右 90°",
-                                        "Вправо 90°",
-                                    ),
-                                    false,
-                                    palette,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.editor_rotate_90(Rotation::Cw90, cx);
-                                    }),
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(div().text_color(rgb(palette.text_muted)).child(locale.pick(
-                            "调整",
-                            "調整",
-                            "Adjust",
-                            "調整",
-                            "Коррекция",
-                        )))
-                        .child(editor_stepper_row(
-                            "ed-bri",
-                            locale.pick("亮度", "亮度", "Brightness", "明るさ", "Яркость"),
-                            edits.brightness,
-                            palette,
-                            cx.listener(|this, _, _, cx| {
-                                this.editor_edits.brightness =
-                                    (this.editor_edits.brightness - 10).max(-100);
-                                this.refresh_editor_preview(cx);
-                            }),
-                            cx.listener(|this, _, _, cx| {
-                                this.editor_edits.brightness =
-                                    (this.editor_edits.brightness + 10).min(100);
-                                this.refresh_editor_preview(cx);
-                            }),
-                        ))
-                        .child(editor_stepper_row(
-                            "ed-con",
-                            locale.pick(
-                                "对比度",
-                                "對比度",
-                                "Contrast",
-                                "コントラスト",
-                                "Контрастность",
+        let left = div()
+            .id("editor-left-panel")
+            .w(px(left_w))
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(rgb(palette.border_color))
+            .px_5()
+            .py_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_color(rgb(palette.text_muted))
+                                    .child(locale.t(TextKey::EditorCrop)),
+                            )
+                            .child(
+                                div()
+                                    .id("ed-reset-crop")
+                                    .text_color(rgb(palette.accent))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.editor_edits.crop_aspect = CropAspect::Free;
+                                        this.editor_edits.crop = CropRect::full();
+                                        cx.notify();
+                                    }))
+                                    .child(locale.t(TextKey::EditorResetCrop)),
                             ),
-                            edits.contrast,
-                            palette,
-                            cx.listener(|this, _, _, cx| {
-                                this.editor_edits.contrast =
-                                    (this.editor_edits.contrast - 10).max(-100);
-                                this.refresh_editor_preview(cx);
-                            }),
-                            cx.listener(|this, _, _, cx| {
-                                this.editor_edits.contrast =
-                                    (this.editor_edits.contrast + 10).min(100);
-                                this.refresh_editor_preview(cx);
-                            }),
-                        ))
-                        .child(editor_stepper_row(
-                            "ed-sat",
-                            locale.pick("饱和度", "飽和度", "Saturation", "彩度", "Насыщенность"),
-                            edits.saturation,
-                            palette,
-                            cx.listener(|this, _, _, cx| {
-                                this.editor_edits.saturation =
-                                    (this.editor_edits.saturation - 10).max(-100);
-                                this.refresh_editor_preview(cx);
-                            }),
-                            cx.listener(|this, _, _, cx| {
-                                this.editor_edits.saturation =
-                                    (this.editor_edits.saturation + 10).min(100);
-                                this.refresh_editor_preview(cx);
-                            }),
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(option_chip(
-                                    "ed-gray",
-                                    locale.pick(
-                                        "灰度",
-                                        "灰階",
-                                        "Grayscale",
-                                        "グレースケール",
-                                        "Оттенки серого",
-                                    ),
-                                    edits.grayscale,
-                                    palette,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.editor_edits.grayscale = !this.editor_edits.grayscale;
-                                        this.refresh_editor_preview(cx);
-                                    }),
-                                ))
-                                .child(option_chip(
-                                    "ed-inv",
-                                    locale.pick("反色", "反色", "Invert", "色反転", "Инверсия"),
-                                    edits.invert,
-                                    palette,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.editor_edits.invert = !this.editor_edits.invert;
-                                        this.refresh_editor_preview(cx);
-                                    }),
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("ed-reset-all")
-                        .mt_1()
-                        .h(px(30.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(rgb(palette.border_color))
-                        .text_color(rgb(palette.text_muted))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(rgb(palette.hover_bg)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.editor_edits.reset_all();
+                    )
+                    .child(aspect_row_1)
+                    .child(aspect_row_2),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_color(rgb(palette.text_muted))
+                            .child(locale.t(TextKey::EditorRotateFlip)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(option_chip(
+                                "ed-flip-h",
+                                locale.t(TextKey::EditorFlipHorizontal),
+                                edits.flip_h,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor_edits.flip_h = !this.editor_edits.flip_h;
+                                    this.refresh_editor_preview(cx);
+                                }),
+                            ))
+                            .child(option_chip(
+                                "ed-flip-v",
+                                locale.t(TextKey::EditorFlipVertical),
+                                edits.flip_v,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor_edits.flip_v = !this.editor_edits.flip_v;
+                                    this.refresh_editor_preview(cx);
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(option_chip(
+                                "ed-rot-ccw",
+                                locale.t(TextKey::EditorLeft90),
+                                false,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor_rotate_90(Rotation::Ccw90, cx);
+                                }),
+                            ))
+                            .child(option_chip(
+                                "ed-rot-cw",
+                                locale.t(TextKey::EditorRight90),
+                                false,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor_rotate_90(Rotation::Cw90, cx);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(rgb(palette.text_muted))
+                            .child(locale.t(TextKey::EditorAdjust)),
+                    )
+                    .child(editor_stepper_row(
+                        "ed-bri",
+                        locale.t(TextKey::EditorBrightness),
+                        edits.brightness,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.editor_edits.brightness =
+                                (this.editor_edits.brightness - 10).max(-100);
                             this.refresh_editor_preview(cx);
-                        }))
-                        .child(locale.pick(
-                            "全部重置",
-                            "全部重設",
-                            "Reset All",
-                            "すべてリセット",
-                            "Сбросить всё",
-                        )),
-                );
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.editor_edits.brightness =
+                                (this.editor_edits.brightness + 10).min(100);
+                            this.refresh_editor_preview(cx);
+                        }),
+                    ))
+                    .child(editor_stepper_row(
+                        "ed-con",
+                        locale.t(TextKey::EditorContrast),
+                        edits.contrast,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.editor_edits.contrast =
+                                (this.editor_edits.contrast - 10).max(-100);
+                            this.refresh_editor_preview(cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.editor_edits.contrast = (this.editor_edits.contrast + 10).min(100);
+                            this.refresh_editor_preview(cx);
+                        }),
+                    ))
+                    .child(editor_stepper_row(
+                        "ed-sat",
+                        locale.t(TextKey::EditorSaturation),
+                        edits.saturation,
+                        palette,
+                        cx.listener(|this, _, _, cx| {
+                            this.editor_edits.saturation =
+                                (this.editor_edits.saturation - 10).max(-100);
+                            this.refresh_editor_preview(cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.editor_edits.saturation =
+                                (this.editor_edits.saturation + 10).min(100);
+                            this.refresh_editor_preview(cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(option_chip(
+                                "ed-gray",
+                                locale.t(TextKey::EditorGrayscale),
+                                edits.grayscale,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor_edits.grayscale = !this.editor_edits.grayscale;
+                                    this.refresh_editor_preview(cx);
+                                }),
+                            ))
+                            .child(option_chip(
+                                "ed-inv",
+                                locale.t(TextKey::EditorInvert),
+                                edits.invert,
+                                palette,
+                                cx.listener(|this, _, _, cx| {
+                                    this.editor_edits.invert = !this.editor_edits.invert;
+                                    this.refresh_editor_preview(cx);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .id("ed-reset-all")
+                    .mt_1()
+                    .h(px(30.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .text_color(rgb(palette.text_muted))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.editor_edits.reset_all();
+                        this.refresh_editor_preview(cx);
+                    }))
+                    .child(locale.t(TextKey::EditorResetAll)),
+            );
 
         let crop_image_layer = div()
             .id("editor-crop-image-layer")
@@ -1340,13 +1228,7 @@ impl ViewRsApp {
             );
 
         let pan_hint = if zoom > EDITOR_MIN_ZOOM + 1e-4 {
-            locale.pick(
-                " · 右键拖动平移",
-                " · 右鍵拖曳平移",
-                " · Right-drag to pan",
-                " · 右ドラッグで移動",
-                " · Панорамирование ПКМ",
-            )
+            locale.t(TextKey::EditorRightDragToPan)
         } else {
             ""
         };
@@ -1401,7 +1283,7 @@ impl ViewRsApp {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(locale.pick("编辑", "編輯", "Edit", "編集", "Редактирование")),
+                            .child(locale.t(TextKey::CommonEdit)),
                     )
                     .child(
                         div()
@@ -1453,13 +1335,7 @@ impl ViewRsApp {
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.close_editor_dialog(cx)),
                                     )
-                                    .child(locale.pick(
-                                        "取消",
-                                        "取消",
-                                        "Cancel",
-                                        "キャンセル",
-                                        "Отмена",
-                                    )),
+                                    .child(locale.t(TextKey::CommonCancel)),
                             )
                             .child(
                                 div()
@@ -1477,13 +1353,7 @@ impl ViewRsApp {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_export_dialog(true, cx);
                                     }))
-                                    .child(locale.pick(
-                                        "转换格式…",
-                                        "轉換格式…",
-                                        "Convert…",
-                                        "形式変換…",
-                                        "Конвертировать…",
-                                    )),
+                                    .child(locale.t(TextKey::ExportConvertEllipsis)),
                             )
                             .child(
                                 div()
@@ -1504,15 +1374,9 @@ impl ViewRsApp {
                                         }),
                                     )
                                     .child(if self.editor_saving {
-                                        locale.pick(
-                                            "保存中…",
-                                            "儲存中…",
-                                            "Saving…",
-                                            "保存中…",
-                                            "Сохранение…",
-                                        )
+                                        locale.t(TextKey::CommonSaving)
                                     } else {
-                                        locale.pick("保存", "儲存", "Save", "保存", "Сохранить")
+                                        locale.t(TextKey::CommonSave)
                                     }),
                             )
                             .child(
@@ -1532,13 +1396,7 @@ impl ViewRsApp {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.copy_edited_to_clipboard(cx)
                                     }))
-                                    .child(locale.pick(
-                                        "复制",
-                                        "複製",
-                                        "Copy",
-                                        "コピー",
-                                        "Копировать",
-                                    )),
+                                    .child(locale.t(TextKey::CommonCopy)),
                             ),
                     ),
             );

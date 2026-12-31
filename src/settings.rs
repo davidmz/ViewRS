@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::i18n::{LanguagePref, Locale};
+use crate::i18n::{LanguagePref, Locale, TextKey};
 use crate::print::{
     PaperSize, PrintColorMode, PrintDuplex, PrintFit, PrintMargin, PrintOrientation,
 };
@@ -66,39 +66,15 @@ impl WheelAction {
         #[cfg(target_os = "macos")]
         {
             match self {
-                Self::Zoom => locale.pick(
-                    "缩放 · ⌘ 切图",
-                    "縮放 · ⌘ 切圖",
-                    "Zoom · ⌘ Prev/Next",
-                    "ズーム · ⌘ 切替",
-                    "Масштаб · ⌘ листание",
-                ),
-                Self::Navigate => locale.pick(
-                    "切图 · ⌘ 缩放",
-                    "切圖 · ⌘ 縮放",
-                    "Prev/Next · ⌘ Zoom",
-                    "切替 · ⌘ ズーム",
-                    "Листание · ⌘ масштаб",
-                ),
+                Self::Zoom => locale.t(TextKey::SettingsGestureMacZoom),
+                Self::Navigate => locale.t(TextKey::SettingsGestureMacNav),
             }
         }
         #[cfg(not(target_os = "macos"))]
         {
             match self {
-                Self::Zoom => locale.pick(
-                    "缩放 · Ctrl 切图",
-                    "縮放 · Ctrl 切圖",
-                    "Zoom · Ctrl Prev/Next",
-                    "ズーム · Ctrl 切替",
-                    "Масштаб · Ctrl листание",
-                ),
-                Self::Navigate => locale.pick(
-                    "切图 · Ctrl 缩放",
-                    "切圖 · Ctrl 縮放",
-                    "Prev/Next · Ctrl Zoom",
-                    "切替 · Ctrl ズーム",
-                    "Листание · Ctrl масштаб",
-                ),
+                Self::Zoom => locale.t(TextKey::SettingsGestureWinZoom),
+                Self::Navigate => locale.t(TextKey::SettingsGestureWinNav),
             }
         }
     }
@@ -141,8 +117,8 @@ impl ToolbarPosition {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Top => locale.pick("顶部", "頂部", "Top", "上部", "Сверху"),
-            Self::Bottom => locale.pick("底部", "底部", "Bottom", "下部", "Снизу"),
+            Self::Top => locale.t(TextKey::SettingsToolbarTop),
+            Self::Bottom => locale.t(TextKey::SettingsToolbarBottom),
         }
     }
 
@@ -172,10 +148,10 @@ impl TransitionMode {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::None => locale.pick("无", "無", "None", "なし", "Нет"),
-            Self::Fade => locale.pick("淡入", "淡入", "Fade", "フェード", "Затухание"),
-            Self::Slide => locale.pick("滑动", "滑動", "Slide", "スライド", "Сдвиг"),
-            Self::Zoom => locale.pick("缩放", "縮放", "Zoom", "ズーム", "Масштаб"),
+            Self::None => locale.t(TextKey::CommonNone),
+            Self::Fade => locale.t(TextKey::SettingsTransitionFade),
+            Self::Slide => locale.t(TextKey::SettingsTransitionSlide),
+            Self::Zoom => locale.t(TextKey::SettingsTransitionZoom),
         }
     }
 
@@ -219,21 +195,9 @@ impl MiddleClickAction {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::None => locale.pick("无", "無", "None", "なし", "Нет"),
-            Self::ToggleFitActual => locale.pick(
-                "1:1 切换",
-                "1:1 切換",
-                "1:1 Toggle",
-                "1:1 切替",
-                "Переключение 1:1",
-            ),
-            Self::CloseWindow => locale.pick(
-                "关闭窗口",
-                "關閉視窗",
-                "Close Window",
-                "ウィンドウを閉じる",
-                "Закрыть окно",
-            ),
+            Self::None => locale.t(TextKey::CommonNone),
+            Self::ToggleFitActual => locale.t(TextKey::SettingsMiddleActionToggleActual),
+            Self::CloseWindow => locale.t(TextKey::SettingsMiddleActionCloseWindow),
         }
     }
 
@@ -277,13 +241,11 @@ impl SortField {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Name => locale.pick("名称", "名稱", "Name", "名前", "Имя"),
-            Self::Modified => {
-                locale.pick("修改日期", "修改日期", "Modified", "更新日時", "Изменён")
-            }
-            Self::Created => locale.pick("创建日期", "建立日期", "Created", "作成日時", "Создан"),
-            Self::Size => locale.pick("大小", "大小", "Size", "サイズ", "Размер"),
-            Self::Extension => locale.pick("扩展名", "副檔名", "Extension", "拡張子", "Расширение"),
+            Self::Name => locale.t(TextKey::SettingsSortName),
+            Self::Modified => locale.t(TextKey::SettingsSortModified),
+            Self::Created => locale.t(TextKey::SettingsSortCreated),
+            Self::Size => locale.t(TextKey::SettingsSortSize),
+            Self::Extension => locale.t(TextKey::SettingsSortExtension),
         }
     }
 
@@ -327,16 +289,8 @@ impl ToolbarWakeMode {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::MouseOnly => {
-                locale.pick("仅鼠标", "僅滑鼠", "Mouse", "マウスのみ", "Только мышь")
-            }
-            Self::MouseAndKeyboard => locale.pick(
-                "鼠标或键盘",
-                "滑鼠或鍵盤",
-                "Mouse & Key",
-                "マウス/キー",
-                "Мышь или клавиши",
-            ),
+            Self::MouseOnly => locale.t(TextKey::SettingsScopeMouse),
+            Self::MouseAndKeyboard => locale.t(TextKey::SettingsScopeMouseKey),
         }
     }
 
@@ -383,18 +337,10 @@ impl StartupWindowMode {
     #[must_use]
     pub const fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Remember => locale.pick(
-                "记住上次",
-                "記住上次",
-                "Remember",
-                "前回を記憶",
-                "Запомнить",
-            ),
-            Self::Normal => locale.pick("默认", "預設", "Default", "標準", "Обычное"),
-            Self::Maximized => locale.pick("最大化", "最大化", "Maximized", "最大化", "Развёрнуто"),
-            Self::Fullscreen => {
-                locale.pick("全屏", "全螢幕", "Fullscreen", "全画面", "Полный экран")
-            }
+            Self::Remember => locale.t(TextKey::SettingsStartupRemember),
+            Self::Normal => locale.t(TextKey::SettingsStartupDefault),
+            Self::Maximized => locale.t(TextKey::SettingsStartupMaximized),
+            Self::Fullscreen => locale.t(TextKey::SettingsStartupFullscreen),
         }
     }
 

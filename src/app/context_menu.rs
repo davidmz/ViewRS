@@ -12,7 +12,7 @@ use super::ViewRsApp;
 use super::theme::ThemePalette;
 use super::widgets::build_tooltip;
 use crate::decoder::Rotation;
-use crate::i18n::Locale;
+use crate::i18n::TextKey;
 
 type MenuClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
 
@@ -39,13 +39,7 @@ impl ViewRsApp {
         #[cfg(target_os = "macos")]
         {
             let locale = self.locale();
-            let title = locale.pick(
-                "选择打开方式",
-                "選擇開啟方式",
-                "Choose Application",
-                "アプリケーションを選択",
-                "Выбрать приложение",
-            );
+            let title = locale.t(TextKey::MenuChooseApplication);
             let task = cx.background_executor().spawn(async move {
                 rfd::FileDialog::new()
                     .set_title(title)
@@ -65,13 +59,7 @@ impl ViewRsApp {
                     .map_err(|e| e.to_string());
                 if let Err(err) = res {
                     let _ = this.update(cx, |app, cx| {
-                        let msg = match app.locale() {
-                            Locale::ZhCn => format!("打开方式失败：{err}"),
-                            Locale::ZhTw => format!("開啟方式失敗：{err}"),
-                            Locale::EnUs => format!("Failed to open with app: {err}"),
-                            Locale::JaJp => format!("アプリで開けませんでした：{err}"),
-                            Locale::RuRu => format!("Не удалось открыть в приложении: {err}"),
-                        };
+                        let msg = app.locale().fmt_open_with_failed(&err);
                         app.show_toast(msg, true, cx);
                     });
                 }
@@ -83,13 +71,7 @@ impl ViewRsApp {
         {
             let _ = window;
             if let Err(err) = open_with_os_dialog(&path) {
-                let msg = match self.locale() {
-                    Locale::ZhCn => format!("无法打开系统打开方式列表：{err}"),
-                    Locale::ZhTw => format!("無法開啟系統開啟方式清單：{err}"),
-                    Locale::EnUs => format!("Failed to open system Open With dialog: {err}"),
-                    Locale::JaJp => format!("システムのアプリ選択画面を開けませんでした：{err}"),
-                    Locale::RuRu => format!("Не удалось открыть список приложений: {err}"),
-                };
+                let msg = self.locale().fmt_open_with_dialog_failed(&err);
                 self.show_toast(msg, true, cx);
             }
         }
@@ -101,13 +83,7 @@ impl ViewRsApp {
             return;
         };
         if let Err(err) = reveal_in_file_manager(&path) {
-            let msg = match self.locale() {
-                Locale::ZhCn => format!("无法打开所在文件夹：{err}"),
-                Locale::ZhTw => format!("無法開啟所在資料夾：{err}"),
-                Locale::EnUs => format!("Failed to reveal file: {err}"),
-                Locale::JaJp => format!("フォルダを開けませんでした：{err}"),
-                Locale::RuRu => format!("Не удалось открыть папку: {err}"),
-            };
+            let msg = self.locale().fmt_reveal_failed(&err);
             self.show_toast(msg, true, cx);
         }
     }
@@ -221,21 +197,9 @@ impl ViewRsApp {
         #[cfg(not(target_os = "macos"))]
         let (k_copy, k_select_all) = ("Ctrl+C", "Ctrl+A");
         #[cfg(target_os = "macos")]
-        let copy_tip = locale.pick(
-            "复制图片 (⌘C)",
-            "複製圖片 (⌘C)",
-            "Copy Image (⌘C)",
-            "画像をコピー (⌘C)",
-            "Копировать изображение (⌘C)",
-        );
+        let copy_tip = locale.t(TextKey::MenuCopyImageMac);
         #[cfg(not(target_os = "macos"))]
-        let copy_tip = locale.pick(
-            "复制图片 (Ctrl+C)",
-            "複製圖片 (Ctrl+C)",
-            "Copy Image (Ctrl+C)",
-            "画像をコピー (Ctrl+C)",
-            "Копировать изображение (Ctrl+C)",
-        );
+        let copy_tip = locale.t(TextKey::MenuCopyImageWin);
         let theme = self.theme;
         let quick_icon_btn = |id: &'static str,
                               icon: &'static str,
@@ -283,39 +247,15 @@ impl ViewRsApp {
         if ocr_active {
             let has_sel = self.has_ocr_selection_to_copy();
             let copy_text_label = if has_sel {
-                locale.pick(
-                    "复制选中文字",
-                    "複製選取文字",
-                    "Copy Text",
-                    "選択文字をコピー",
-                    "Копировать выделенный текст",
-                )
+                locale.t(TextKey::MenuCopyText)
             } else {
-                locale.pick(
-                    "复制全部文字",
-                    "複製全部文字",
-                    "Copy All Text",
-                    "すべてコピー",
-                    "Копировать весь текст",
-                )
+                locale.t(TextKey::MenuCopyAllText)
             };
             let copy_shortcut = if has_sel { k_copy } else { "" };
             let join_label = if self.ocr_single_line_copy {
-                locale.pick(
-                    "按原行换行复制",
-                    "按原行換行複製",
-                    "Copy with Line Breaks",
-                    "改行を保持してコピー",
-                    "Копировать с переносами строк",
-                )
+                locale.t(TextKey::MenuCopyWithLineBreaks)
             } else {
-                locale.pick(
-                    "合并为单行复制",
-                    "合併為單行複製",
-                    "Copy as Single Line",
-                    "1行に結合してコピー",
-                    "Копировать одной строкой",
-                )
+                locale.t(TextKey::MenuCopyAsSingleLine)
             };
 
             panel = panel
@@ -333,13 +273,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-ocr-select-all",
                     "icons/check-square.svg",
-                    locale.pick(
-                        "全选文字",
-                        "全選文字",
-                        "Select All Text",
-                        "文字をすべて選択",
-                        "Выделить весь текст",
-                    ),
+                    locale.t(TextKey::MenuSelectAllText),
                     k_select_all,
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
@@ -357,21 +291,9 @@ impl ViewRsApp {
                         this.close_context_menu(cx);
                         this.ocr_single_line_copy = !this.ocr_single_line_copy;
                         let msg = if this.ocr_single_line_copy {
-                            this.locale().pick(
-                                "已切换：复制时合并为单行",
-                                "已切換：複製時合併為單行",
-                                "Switched to single-line copy",
-                                "1行結合コピーに切り替えました",
-                                "Включено: копирование одной строкой",
-                            )
+                            this.locale().t(TextKey::MenuSwitchedSingleLineCopy)
                         } else {
-                            this.locale().pick(
-                                "已切换：复制时按原行换行",
-                                "已切換：複製時按原行換行",
-                                "Switched to multi-line copy",
-                                "改行保持コピーに切り替えました",
-                                "Включено: копирование с переносами",
-                            )
+                            this.locale().t(TextKey::MenuSwitchedMultiLineCopy)
                         };
                         this.show_toast(msg, false, cx);
                     })),
@@ -381,14 +303,8 @@ impl ViewRsApp {
                 let lang_cur = self
                     .ocr_selected_lang
                     .as_deref()
-                    .unwrap_or_else(|| locale.pick("自动", "自動", "Auto", "自動", "Авто"));
-                let lang_label = match locale {
-                    Locale::ZhCn => format!("识别语言：{lang_cur}"),
-                    Locale::ZhTw => format!("辨識語言：{lang_cur}"),
-                    Locale::EnUs => format!("OCR Language: {lang_cur}"),
-                    Locale::JaJp => format!("認識言語：{lang_cur}"),
-                    Locale::RuRu => format!("Язык OCR: {lang_cur}"),
-                };
+                    .unwrap_or_else(|| locale.t(TextKey::CommonAuto));
+                let lang_label = locale.fmt_ocr_language(lang_cur);
                 panel = panel.child(menu_item(
                     "ctx-ocr-lang",
                     "icons/settings.svg",
@@ -406,13 +322,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-ocr-exit",
                     "icons/x.svg",
-                    locale.pick(
-                        "退出文字识别",
-                        "退出文字辨識",
-                        "Exit Live Text",
-                        "文字認識を終了",
-                        "Выйти из распознавания",
-                    ),
+                    locale.t(TextKey::MenuExitLiveText),
                     "Esc",
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
@@ -425,63 +335,21 @@ impl ViewRsApp {
 
         if has_image {
             let frameless_label = if self.frameless_fit_mode {
-                locale.pick(
-                    "退出贴图模式",
-                    "退出貼圖模式",
-                    "Exit Frameless",
-                    "枠なし終了",
-                    "Выйти из режима без рамки",
-                )
+                locale.t(TextKey::MenuExitFrameless)
             } else {
-                locale.pick(
-                    "无边框贴图",
-                    "無邊框貼圖",
-                    "Frameless Fit",
-                    "枠なしフィット",
-                    "Без рамки",
-                )
+                locale.t(TextKey::MenuFramelessFit)
             };
             let full_label = if is_fullscreen {
-                locale.pick(
-                    "退出全屏",
-                    "退出全螢幕",
-                    "Exit Fullscreen",
-                    "フルスクリーン終了",
-                    "Выйти из полноэкранного режима",
-                )
+                locale.t(TextKey::MenuExitFullscreen)
             } else {
-                locale.pick(
-                    "全屏",
-                    "全螢幕",
-                    "Fullscreen",
-                    "フルスクリーン",
-                    "Во весь экран",
-                )
+                locale.t(TextKey::CommonFullscreen)
             };
             #[cfg(target_os = "macos")]
-            let reveal_label = locale.pick(
-                "在访达中显示",
-                "在 Finder 中顯示",
-                "Reveal in Finder",
-                "Finder で表示",
-                "Показать в Finder",
-            );
+            let reveal_label = locale.t(TextKey::MenuRevealInFinder);
             #[cfg(target_os = "windows")]
-            let reveal_label = locale.pick(
-                "在资源管理器中显示",
-                "在檔案總管中顯示",
-                "Show in Explorer",
-                "エクスプローラーで表示",
-                "Показать в Проводнике",
-            );
+            let reveal_label = locale.t(TextKey::MenuShowInExplorer);
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            let reveal_label = locale.pick(
-                "在文件管理器中显示",
-                "在檔案管理員中顯示",
-                "Show in Folder",
-                "フォルダで表示",
-                "Показать в папке",
-            );
+            let reveal_label = locale.t(TextKey::MenuShowInFolder);
 
             let quick_bar = div()
                 .mx_1p5()
@@ -501,13 +369,7 @@ impl ViewRsApp {
                 .child(quick_icon_btn(
                     "ctx-quick-rot-ccw",
                     "icons/rotate-ccw.svg",
-                    locale.pick(
-                        "逆时针旋转 90° (Shift+R)",
-                        "逆時針旋轉 90° (Shift+R)",
-                        "Rotate Left 90° (Shift+R)",
-                        "左に90°回転 (Shift+R)",
-                        "Повернуть влево на 90° (Shift+R)",
-                    ),
+                    locale.t(TextKey::MenuRotateLeft90),
                     Box::new(cx.listener(|this, _, w, cx| {
                         this.close_context_menu(cx);
                         this.rotate_current(Rotation::Ccw90, w, cx);
@@ -516,13 +378,7 @@ impl ViewRsApp {
                 .child(quick_icon_btn(
                     "ctx-quick-rot-cw",
                     "icons/rotate-cw.svg",
-                    locale.pick(
-                        "顺时针旋转 90° (R)",
-                        "順時針旋轉 90° (R)",
-                        "Rotate Right 90° (R)",
-                        "右に90°回転 (R)",
-                        "Повернуть вправо на 90° (R)",
-                    ),
+                    locale.t(TextKey::MenuRotateRight90),
                     Box::new(cx.listener(|this, _, w, cx| {
                         this.close_context_menu(cx);
                         this.rotate_current(Rotation::Cw90, w, cx);
@@ -531,13 +387,7 @@ impl ViewRsApp {
                 .child(quick_icon_btn(
                     "ctx-quick-fit",
                     "icons/actual-size.svg",
-                    locale.pick(
-                        "切换适应 / 1:1 (1 / 2)",
-                        "切換適應 / 1:1 (1 / 2)",
-                        "Toggle Fit / 1:1 (1 / 2)",
-                        "フィット / 1:1 切替 (1 / 2)",
-                        "Вписать / 1:1 (1 / 2)",
-                    ),
+                    locale.t(TextKey::MenuToggleFitActual),
                     Box::new(cx.listener(|this, _, w, cx| {
                         this.close_context_menu(cx);
                         if this.viewport.mode() == crate::viewer::FitMode::ActualSize {
@@ -583,13 +433,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-info",
                     "icons/info.svg",
-                    locale.pick(
-                        "图片信息",
-                        "圖片資訊",
-                        "Image Info",
-                        "画像情報",
-                        "Сведения об изображении",
-                    ),
+                    locale.t(TextKey::CommonImageInfo),
                     "I",
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
@@ -606,13 +450,7 @@ impl ViewRsApp {
                 panel = panel.child(menu_item(
                     "ctx-ocr",
                     "icons/scan-text.svg",
-                    locale.pick(
-                        "识别文字 (OCR)",
-                        "辨識文字 (OCR)",
-                        "Recognize Text (OCR)",
-                        "文字認識 (OCR)",
-                        "Распознать текст (OCR)",
-                    ),
+                    locale.t(TextKey::OcrRecognizeText),
                     "O",
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
@@ -625,7 +463,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-edit",
                     "icons/crop.svg",
-                    locale.pick("编辑…", "編輯…", "Edit…", "編集…", "Редактировать…"),
+                    locale.t(TextKey::MenuEdit),
                     k_edit,
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
@@ -636,13 +474,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-external-open",
                     "icons/external-link.svg",
-                    locale.pick(
-                        "打开方式…",
-                        "開啟方式…",
-                        "Open With…",
-                        "別のアプリで開く…",
-                        "Открыть в…",
-                    ),
+                    locale.t(TextKey::MenuOpenWith),
                     k_ext,
                     false,
                     Box::new(cx.listener(|this, _, w, cx| {
@@ -653,13 +485,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-export",
                     "icons/convert.svg",
-                    locale.pick(
-                        "转换格式…",
-                        "轉換格式…",
-                        "Convert / Export…",
-                        "形式変換…",
-                        "Конвертировать…",
-                    ),
+                    locale.t(TextKey::MenuConvertExport),
                     k_export,
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
@@ -670,7 +496,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-print",
                     "icons/printer.svg",
-                    locale.pick("打印…", "列印…", "Print…", "印刷…", "Печать…"),
+                    locale.t(TextKey::MenuPrint),
                     k_print,
                     false,
                     Box::new(cx.listener(|this, _, w, cx| {
@@ -693,13 +519,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-rename",
                     "icons/pencil.svg",
-                    locale.pick(
-                        "重命名…",
-                        "重新命名…",
-                        "Rename…",
-                        "名前を変更…",
-                        "Переименовать…",
-                    ),
+                    locale.t(TextKey::MenuRename),
                     "F2",
                     false,
                     Box::new(cx.listener(|this, _, w, cx| {
@@ -710,13 +530,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-trash",
                     "icons/trash-2.svg",
-                    locale.pick(
-                        "移入回收站",
-                        "移至資源回收筒",
-                        "Move to Trash",
-                        "ゴミ箱へ移動",
-                        "Удалить в корзину",
-                    ),
+                    locale.t(TextKey::TrashMoveToTrash),
                     k_trash,
                     true,
                     Box::new(cx.listener(|this, _, _, cx| {
@@ -728,7 +542,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-settings",
                     "icons/settings.svg",
-                    locale.pick("设置…", "設定…", "Settings…", "設定…", "Настройки…"),
+                    locale.t(TextKey::MenuSettings),
                     k_settings,
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
@@ -741,13 +555,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-open",
                     "icons/file-image.svg",
-                    locale.pick(
-                        "打开图片…",
-                        "開啟圖片…",
-                        "Open Image…",
-                        "画像を開く…",
-                        "Открыть изображение…",
-                    ),
+                    locale.t(TextKey::CommonOpenImageEllipsis),
                     k_open,
                     false,
                     Box::new(cx.listener(|this, _, w, cx| {
@@ -758,13 +566,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-open-dir",
                     "icons/folder.svg",
-                    locale.pick(
-                        "打开文件夹…",
-                        "開啟資料夾…",
-                        "Open Folder…",
-                        "フォルダを開く…",
-                        "Открыть папку…",
-                    ),
+                    locale.t(TextKey::CommonOpenFolderEllipsis),
                     k_open_dir,
                     false,
                     Box::new(cx.listener(|this, _, w, cx| {
@@ -776,7 +578,7 @@ impl ViewRsApp {
                 .child(menu_item(
                     "ctx-settings",
                     "icons/settings.svg",
-                    locale.pick("设置…", "設定…", "Settings…", "設定…", "Настройки…"),
+                    locale.t(TextKey::MenuSettings),
                     k_settings,
                     false,
                     Box::new(cx.listener(|this, _, _, cx| {
