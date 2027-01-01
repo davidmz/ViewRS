@@ -21,12 +21,12 @@ mod viewport_input;
 mod widgets;
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use arboard::{Clipboard, ImageData};
 use gpui::{
@@ -130,6 +130,7 @@ pub struct ViewRsApp {
     pre_frameless_size: Option<(f32, f32)>,
     frameless_budget_size: Option<(f32, f32)>,
     frameless_bounds_gen: u64,
+    frameless_aspect_snap_seq: u64,
     pending_frameless_resize: bool,
     nav_buttons_visible: bool,
     nav_hide_timer_active: bool,
@@ -241,6 +242,9 @@ pub struct ViewRsApp {
     context_menu_pos: Option<Point<Pixels>>,
     context_menu_wallpaper_open: bool,
     context_menu_wallpaper_gen: u64,
+    current_file_sig: Option<(PathBuf, u64, Option<SystemTime>)>,
+    last_window_active: bool,
+    pending_open_paths: VecDeque<PathBuf>,
 }
 
 impl Focusable for ViewRsApp {
@@ -341,6 +345,7 @@ impl ViewRsApp {
             pre_frameless_size: None,
             frameless_budget_size: None,
             frameless_bounds_gen: 0,
+            frameless_aspect_snap_seq: 0,
             pending_frameless_resize: false,
             nav_buttons_visible: settings.nav_buttons_hide_secs == 0,
             nav_hide_timer_active: false,
@@ -456,6 +461,9 @@ impl ViewRsApp {
             context_menu_pos: None,
             context_menu_wallpaper_open: false,
             context_menu_wallpaper_gen: 0,
+            current_file_sig: None,
+            last_window_active: true,
+            pending_open_paths: VecDeque::new(),
         };
 
         if updater::consume_just_upgraded_version().is_some() {
@@ -492,6 +500,33 @@ impl ViewRsApp {
     #[must_use]
     pub fn scan_generation(&self) -> u64 {
         self.scan_generation
+    }
+
+    /// 若当前有模态弹窗打开则暂存外部转发路径，待弹窗关闭后再打开以免破坏弹窗所依赖的文件列表。
+    pub fn open_or_queue_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.has_modal_dialog() {
+            self.pending_open_paths.push_back(path);
+        } else {
+            self.open_path(&path, window, cx);
+        }
+    }
+
+    pub(super) fn drain_pending_open_paths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_modal_dialog() || self.pending_open_paths.is_empty() {
+            return;
+        }
+        let mut last = None;
+        while let Some(path) = self.pending_open_paths.pop_front() {
+            last = Some(path);
+        }
+        if let Some(path) = last {
+            self.open_path(&path, window, cx);
+        }
     }
 
     /// 打开指定图片或文件夹路径（错峰异步扫描，确保数万文件超大目录也能毫秒级首图秒开）。
@@ -939,6 +974,7 @@ impl ViewRsApp {
             }
         }
         self.displayed_path = Some(path.clone());
+        self.current_file_sig = Self::read_file_sig(&path);
         if self.show_filmstrip && !self.thumbs.contains(&path) {
             let thumb = decoder::thumbnail_from_render_image(
                 &decoded.render_image,
@@ -1012,6 +1048,7 @@ impl ViewRsApp {
         self.rotation_turns = 0;
         self.flip_h = false;
         self.displayed_path = None;
+        self.current_file_sig = None;
         self.load_error = None;
         self.metadata = None;
         self.show_info = false;
@@ -1041,9 +1078,182 @@ impl ViewRsApp {
         cx.notify();
     }
 
+    pub(super) fn read_file_sig(path: &Path) -> Option<(PathBuf, u64, Option<SystemTime>)> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((path.to_path_buf(), meta.len(), meta.modified().ok()))
+    }
+
+    /// 窗口重新获得焦点时轻量检查当前图是否被外部修改（单次 `stat`，不触碰目录排序热路径）。
+    fn check_current_file_modified(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prev) = self.current_file_sig.as_ref() else {
+            return;
+        };
+        let Some(path) = self.files.get(self.current_index).cloned() else {
+            return;
+        };
+        if prev.0 != path {
+            return;
+        }
+        let Some(curr) = Self::read_file_sig(&path) else {
+            return;
+        };
+        if curr.1 != prev.1 || curr.2 != prev.2 {
+            self.reload_current_image(window, cx, false);
+        }
+    }
+
+    /// 刷新当前图片（`F5` / `Ctrl+R` / 右键「刷新」）：
+    /// - `manual == true`：同时在后台重扫当前目录，完成后显示简短提示。
+    /// - `manual == false`：切回窗口检测到的静默重载，遇到外部工具短暂半写入时自动重试一次。
+    pub(super) fn reload_current_image(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        manual: bool,
+    ) {
+        let Some(path) = self.files.get(self.current_index).cloned() else {
+            return;
+        };
+        let reset_viewport = self.current_image.is_none() || self.load_error.is_some();
+        let prev_file_sig = self.current_file_sig.clone();
+        self.cache.invalidate_path(&path);
+        self.thumbs.invalidate_path(&path);
+        self.flush_evicted_textures(cx);
+        self.current_file_sig = None;
+        self.load_generation = self.load_generation.wrapping_add(1);
+        self.full_res_loading_gen = None;
+        let load_gen = self.load_generation;
+
+        if manual {
+            self.scan_generation = self.scan_generation.wrapping_add(1);
+            let scan_gen = self.scan_generation;
+            self.scan_in_flight = true;
+            let sort_field = self.settings.sort_field;
+            let sort_ascending = self.settings.sort_ascending;
+            let scan_target = path.clone();
+            let scan_task = cx.background_executor().spawn(async move {
+                scanner::scan_directory_sorted(&scan_target, sort_field, sort_ascending)
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let result = scan_task.await;
+                let _ = this.update_in(cx, |app, window, cx| {
+                    if app.scan_generation != scan_gen {
+                        return;
+                    }
+                    app.scan_in_flight = false;
+                    if let Ok((files, fallback_index)) = result
+                        && !files.is_empty()
+                    {
+                        let active_path = app
+                            .displayed_path
+                            .clone()
+                            .or_else(|| app.files.get(app.current_index).cloned());
+                        let export_paths = app.capture_selected_paths(&app.export_selected);
+                        let print_paths = app.capture_selected_paths(&app.print_selected);
+                        app.files = files;
+                        app.export_selected = app.remap_selected_paths(&export_paths);
+                        app.print_selected = app.remap_selected_paths(&print_paths);
+                        let resolved_index = active_path
+                            .as_deref()
+                            .and_then(|target| app.files.iter().position(|p| p == target))
+                            .unwrap_or(fallback_index.min(app.files.len().saturating_sub(1)));
+                        app.current_index = resolved_index;
+                        app.filmstrip_anim_pos = resolved_index as f32;
+                        app.filmstrip_anim_vel = 0.0;
+                        app.filmstrip_anim_last_tick = None;
+                        app.trigger_directional_preload();
+                        if app.show_filmstrip && app.files.len() >= 2 {
+                            app.thumb_loader.schedule(&app.files, app.current_index);
+                            app.start_thumb_watcher(window, cx);
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+
+        let cache = self.cache.clone();
+        let decode_path = path.clone();
+        let decode_task = cx.background_executor().spawn(async move {
+            let first = cache.get_or_decode(&decode_path);
+            if first.is_ok() || manual {
+                return first;
+            }
+            // 外部工具保存时可能先截断再写入，静默重载失败后等待 200ms 重试一次。
+            std::thread::sleep(Duration::from_millis(200));
+            cache.get_or_decode(&decode_path)
+        });
+
+        let locale = self.locale();
+        cx.spawn(async move |this, cx| {
+            let result = decode_task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.load_generation != load_gen {
+                    return;
+                }
+                if !manual && app.has_modal_dialog() {
+                    app.current_file_sig = prev_file_sig;
+                    return;
+                }
+                match result {
+                    Ok(decoded) => {
+                        let dims_changed = app.current_image.as_ref().is_none_or(|prev| {
+                            let (pw, ph) = app.image_logical_size(prev);
+                            let (nw, nh) = app.image_logical_size(&decoded);
+                            (pw - nw).abs() > 0.5 || (ph - nh).abs() > 0.5
+                        });
+                        app.rotation_turns = 0;
+                        app.flip_h = false;
+                        app.apply_loaded_image(path, decoded, reset_viewport, None, cx);
+                        if !reset_viewport
+                            && let Some((img_w, img_h)) = app
+                                .current_image
+                                .as_ref()
+                                .map(|img| app.image_logical_size(img))
+                        {
+                            if dims_changed {
+                                app.zoom_anim = None;
+                            }
+                            if app.viewport.mode() == FitMode::FitWindow {
+                                app.viewport.reset_fit(
+                                    img_w,
+                                    img_h,
+                                    app.viewport_size.0,
+                                    app.viewport_size.1,
+                                );
+                            } else {
+                                app.viewport.clamp_pan(
+                                    img_w,
+                                    img_h,
+                                    app.viewport_size.0,
+                                    app.viewport_size.1,
+                                );
+                            }
+                        }
+                        if manual {
+                            app.show_toast(locale.t(TextKey::ViewerRefreshed), false, cx);
+                        }
+                    }
+                    Err(err) => {
+                        if manual {
+                            app.apply_load_error(&err, cx);
+                        } else {
+                            // 静默重载两次都失败时保留原签名，后续切回窗口仍可继续检测文件变更。
+                            app.current_file_sig = prev_file_sig;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn apply_load_error(&mut self, err: &decoder::DecodeError, cx: &mut Context<Self>) {
         let old = self.current_image.take();
         self.displayed_path = None;
+        self.current_file_sig = None;
         self.upgraded_from_proxy = None;
         self.loading_preview = None;
         self.zoom_anim = None;
@@ -1873,6 +2083,23 @@ impl ViewRsApp {
             });
         })
         .detach();
+    }
+
+    fn copy_current_path_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(path) = self.files.get(self.current_index).cloned() else {
+            return;
+        };
+        let path_str = path.to_string_lossy().into_owned();
+        let locale = self.locale();
+        match Clipboard::new().and_then(|mut cb| cb.set_text(path_str)) {
+            Ok(()) => self.show_toast(locale.t(TextKey::ViewerFilePathCopied), false, cx),
+            Err(err) => {
+                log::warn!("复制文件路径到剪贴板失败: {err}");
+                let msg = locale.fmt_clipboard_unavailable(&err);
+                self.show_toast(msg, true, cx);
+            }
+        }
     }
 
     fn trigger_directional_preload(&self) {

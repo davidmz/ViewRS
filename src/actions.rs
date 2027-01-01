@@ -39,12 +39,16 @@ actions!(
         FlipVertical,
         /// 切换全屏模式。
         ToggleFullscreen,
-        /// 幻灯片播放 / 暂停（每 3 秒自动切换下一张）。
+        /// 刷新当前图片并重扫目录（F5 / Ctrl/Cmd+R）。
+        ReloadImage,
+        /// 幻灯片播放 / 退出（F6）。
         ToggleSlideshow,
         /// 关闭幻灯片 / 全屏 / 浮层（按优先级退出）。
         Escape,
         /// 将当前图片像素复制到系统剪贴板。
         CopyImage,
+        /// 将当前图片文件路径复制到系统剪贴板（Ctrl/Cmd+Shift+C）。
+        CopyFilePath,
         /// 全选当前实况文本（OCR）识别出的全部文字（Ctrl/Cmd+A）。
         SelectAllText,
         /// 打印当前图片（调用跨平台 `src/print.rs` 原生打印）。
@@ -61,6 +65,8 @@ actions!(
         ToggleTheme,
         /// 切换底部缩略图栏显示。
         ToggleFilmstrip,
+        /// 显示 / 隐藏顶部与底部工具栏（H）。
+        ToggleToolbar,
         /// 播放 / 暂停动图（GIF / WebP）。
         ToggleAnimation,
         /// 打开导出 / 批量格式转换弹窗（Ctrl/Cmd+S）。
@@ -77,6 +83,8 @@ actions!(
         ToggleAlwaysOnTop,
         /// 关闭当前窗口（Cmd/Ctrl+W）。
         CloseWindow,
+        /// 退出应用（Cmd/Ctrl+Q）。
+        QuitApp,
         /// 在确认弹窗（如删除确认框）中按 Enter 确认主操作。
         ConfirmDialog,
     ]
@@ -106,12 +114,14 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("enter", ConfirmDialog, modal_context),
         KeyBinding::new("numpadenter", ConfirmDialog, modal_context),
         KeyBinding::new("kp_enter", ConfirmDialog, modal_context),
-        // 关闭当前窗口（macOS Cmd+W / Windows/Linux Ctrl+W）
-        KeyBinding::new(sec!("w"), CloseWindow, context),
+        // 全局关闭当前窗口与退出应用（macOS Cmd+W / Cmd+Q，Windows/Linux Ctrl+W / Ctrl+Q）
+        KeyBinding::new(sec!("w"), CloseWindow, None),
+        KeyBinding::new(sec!("q"), QuitApp, None),
         // 打开文件 / 打开文件夹 / 复制 / 打印（兼容 macOS Cmd 与 Windows/Linux Ctrl）
         KeyBinding::new(sec!("o"), OpenFile, context),
         KeyBinding::new(sec!("shift-o"), OpenFolder, context),
         KeyBinding::new(sec!("c"), CopyImage, context),
+        KeyBinding::new(sec!("shift-c"), CopyFilePath, context),
         KeyBinding::new(sec!("a"), SelectAllText, context),
         KeyBinding::new(sec!("p"), PrintImage, context),
         // 翻图与跳转
@@ -138,25 +148,31 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new(sec!("-"), ZoomOut, context),
         // 旋转
         KeyBinding::new("r", RotateCw, context),
-        KeyBinding::new(sec!("r"), RotateCw, context),
         KeyBinding::new("shift-r", RotateCcw, context),
         KeyBinding::new(sec!("shift-r"), RotateCcw, context),
         // 镜像翻转
         KeyBinding::new("shift-h", FlipHorizontal, context),
         KeyBinding::new("shift-v", FlipVertical, context),
-        // 查看、全屏、幻灯片与退出
+        // 查看、刷新、全屏、幻灯片与退出
         KeyBinding::new("f", ToggleFullscreen, context),
         KeyBinding::new("f11", ToggleFullscreen, context),
-        KeyBinding::new("f5", ToggleSlideshow, context),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, context),
+        KeyBinding::new("f5", ReloadImage, context),
+        KeyBinding::new(sec!("r"), ReloadImage, context),
+        KeyBinding::new("f6", ToggleSlideshow, context),
         KeyBinding::new("escape", Escape, context),
         // 文件操作、属性浮层与外观
         KeyBinding::new("delete", TrashImage, context),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-backspace", TrashImage, context),
         KeyBinding::new("i", ToggleInfo, context),
         KeyBinding::new("alt-enter", ToggleInfo, context),
         KeyBinding::new("o", RunOcr, context),
         KeyBinding::new("t", ToggleCheckerboard, context),
         KeyBinding::new("l", ToggleTheme, context),
         KeyBinding::new("g", ToggleFilmstrip, context),
+        KeyBinding::new("h", ToggleToolbar, context),
         KeyBinding::new("space", ToggleAnimation, context),
         KeyBinding::new(sec!("s"), OpenExport, context),
         KeyBinding::new(sec!("e"), OpenEditor, context),

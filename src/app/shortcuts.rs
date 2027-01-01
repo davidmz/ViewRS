@@ -116,8 +116,12 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 tokens: &[Literal("Home"), Slash, Literal("End")],
             },
             ShortcutEntry {
+                label: TextKey::ShortcutReloadImage,
+                tokens: &[Literal("F5"), Slash, Combo("{SEC}+R")],
+            },
+            ShortcutEntry {
                 label: TextKey::ShortcutStartExitSlideshow,
-                tokens: &[Literal("F5")],
+                tokens: &[Literal("F6")],
             },
             ShortcutEntry {
                 label: TextKey::ShortcutPauseResumeSlideshow,
@@ -174,6 +178,10 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 tokens: &[Combo("{SEC}+C")],
             },
             ShortcutEntry {
+                label: TextKey::ShortcutCopyFilePath,
+                tokens: &[Combo("{SEC}+{SHIFT}+C")],
+            },
+            ShortcutEntry {
                 label: TextKey::OcrRecognizeText,
                 tokens: &[Literal("O")],
             },
@@ -208,6 +216,14 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ShortcutEntry {
                 label: TextKey::CommonFilmstrip,
                 tokens: &[Literal("G")],
+            },
+            ShortcutEntry {
+                label: TextKey::ShortcutShowHideToolbar,
+                tokens: &[Literal("H")],
+            },
+            ShortcutEntry {
+                label: TextKey::ShortcutCloseQuit,
+                tokens: &[Combo("{SEC}+W"), Slash, Combo("{SEC}+Q")],
             },
             ShortcutEntry {
                 label: TextKey::ShortcutCheckerboard,

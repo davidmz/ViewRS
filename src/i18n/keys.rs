@@ -450,9 +450,9 @@ pub enum TextKey {
     ShortcutFullscreen,
     ShortcutEdit,
     ViewerToolbarRestored,
-    ToolbarPauseSlideshowF5,
-    ToolbarSlideshowF5,
-    ToolbarExitSlideshowF5,
+    ToolbarPauseSlideshowF6,
+    ToolbarSlideshowF6,
+    ToolbarExitSlideshowF6,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     ToolbarRestore,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -501,6 +501,28 @@ pub enum TextKey {
     WallpaperDesktopSet,
     WallpaperLockScreenSet,
     WallpaperLockScreenUnsupported,
+    // UI text size
+    SettingsTextSize,
+    CommonSizeSmall,
+    CommonSizeMedium,
+    CommonSizeLarge,
+    // Single instance
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    SettingsSingleInstance,
+    // Copy file path
+    ViewerFilePathCopied,
+    ShortcutCopyFilePath,
+    // Toolbar toggle and close / quit shortcuts
+    MenuShowToolbar,
+    MenuHideToolbar,
+    ViewerToolbarShown,
+    ViewerToolbarHiddenHint,
+    ShortcutShowHideToolbar,
+    ShortcutCloseQuit,
+    // Reload image
+    MenuRefresh,
+    ViewerRefreshed,
+    ShortcutReloadImage,
 }
 
 /// 全部文案键，供测试校验各语言覆盖率与去重。
@@ -887,9 +909,9 @@ pub const ALL: &[TextKey] = &[
     TextKey::ShortcutFullscreen,
     TextKey::ShortcutEdit,
     TextKey::ViewerToolbarRestored,
-    TextKey::ToolbarPauseSlideshowF5,
-    TextKey::ToolbarSlideshowF5,
-    TextKey::ToolbarExitSlideshowF5,
+    TextKey::ToolbarPauseSlideshowF6,
+    TextKey::ToolbarSlideshowF6,
+    TextKey::ToolbarExitSlideshowF6,
     TextKey::ToolbarRestore,
     TextKey::ToolbarMaximize,
     TextKey::MetaUnknown,
@@ -933,4 +955,20 @@ pub const ALL: &[TextKey] = &[
     TextKey::WallpaperDesktopSet,
     TextKey::WallpaperLockScreenSet,
     TextKey::WallpaperLockScreenUnsupported,
+    TextKey::SettingsTextSize,
+    TextKey::CommonSizeSmall,
+    TextKey::CommonSizeMedium,
+    TextKey::CommonSizeLarge,
+    TextKey::SettingsSingleInstance,
+    TextKey::ViewerFilePathCopied,
+    TextKey::ShortcutCopyFilePath,
+    TextKey::MenuShowToolbar,
+    TextKey::MenuHideToolbar,
+    TextKey::ViewerToolbarShown,
+    TextKey::ViewerToolbarHiddenHint,
+    TextKey::ShortcutShowHideToolbar,
+    TextKey::ShortcutCloseQuit,
+    TextKey::MenuRefresh,
+    TextKey::ViewerRefreshed,
+    TextKey::ShortcutReloadImage,
 ];

@@ -245,9 +245,9 @@ impl ViewRsApp {
             "icons/play.svg"
         };
         let play_tip = if self.slideshow_active {
-            locale.t(TextKey::ToolbarPauseSlideshowF5)
+            locale.t(TextKey::ToolbarPauseSlideshowF6)
         } else {
-            locale.t(TextKey::ToolbarSlideshowF5)
+            locale.t(TextKey::ToolbarSlideshowF6)
         };
         let full_icon = if is_fullscreen {
             "icons/minimize.svg"
@@ -293,6 +293,10 @@ impl ViewRsApp {
         let trash_tip = locale.t(TextKey::ToolbarDeleteWin);
 
         let theme = self.theme;
+        // 顶栏窄窗（< 820px）下自动隐藏 4 个在右键菜单/快捷键中均有入口的低频按钮，
+        // 为标题栏留出宽敞的窗口拖动区域（Issue #68）。
+        let compact_top_tools =
+            self.viewport_size.0 < 820.0 && self.settings.toolbar_position == ToolbarPosition::Top;
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut bar = div()
             .flex()
@@ -321,8 +325,10 @@ impl ViewRsApp {
                 cx.listener(|this, _, w, cx| {
                     this.open_folder_dialog(w, cx);
                 }),
-            ))
-            .child(toolbar_icon_button(
+            ));
+
+        if !compact_top_tools {
+            bar = bar.child(toolbar_icon_button(
                 "play",
                 play_icon,
                 play_tip,
@@ -332,7 +338,10 @@ impl ViewRsApp {
                 cx.listener(|this, _, w, cx| {
                     this.toggle_slideshow(w, cx);
                 }),
-            ))
+            ));
+        }
+
+        bar = bar
             .child(toolbar_divider(palette))
             .child(toolbar_icon_button(
                 "rot-ccw",
@@ -405,51 +414,56 @@ impl ViewRsApp {
                 cx.listener(|this, _, _, cx| {
                     this.open_editor_dialog(cx);
                 }),
-            ))
-            .child(toolbar_icon_button(
-                "export",
-                "icons/convert.svg",
-                export_tip,
-                theme,
-                palette,
-                self.show_export_dialog,
-                cx.listener(|this, _, _, cx| {
-                    this.open_export_dialog(false, cx);
-                }),
-            ))
-            .child(toolbar_icon_button(
-                "print",
-                "icons/printer.svg",
-                print_tip,
-                theme,
-                palette,
-                false,
-                cx.listener(|this, _, w, cx| {
-                    this.print_current(w, cx);
-                }),
-            ))
-            .child(toolbar_icon_button(
-                "trash",
-                "icons/trash-2.svg",
-                trash_tip,
-                theme,
-                palette,
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.trash_current(cx);
-                }),
-            ))
-            .child(toolbar_icon_button(
-                "assoc",
-                "icons/settings.svg",
-                assoc_tip,
-                theme,
-                palette,
-                self.show_assoc_dialog,
-                cx.listener(|this, _, _, cx| {
-                    this.open_assoc_dialog(cx);
-                }),
             ));
+
+        if !compact_top_tools {
+            bar = bar
+                .child(toolbar_icon_button(
+                    "export",
+                    "icons/convert.svg",
+                    export_tip,
+                    theme,
+                    palette,
+                    self.show_export_dialog,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_export_dialog(false, cx);
+                    }),
+                ))
+                .child(toolbar_icon_button(
+                    "print",
+                    "icons/printer.svg",
+                    print_tip,
+                    theme,
+                    palette,
+                    false,
+                    cx.listener(|this, _, w, cx| {
+                        this.print_current(w, cx);
+                    }),
+                ))
+                .child(toolbar_icon_button(
+                    "trash",
+                    "icons/trash-2.svg",
+                    trash_tip,
+                    theme,
+                    palette,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.trash_current(cx);
+                    }),
+                ));
+        }
+
+        bar = bar.child(toolbar_icon_button(
+            "assoc",
+            "icons/settings.svg",
+            assoc_tip,
+            theme,
+            palette,
+            self.show_assoc_dialog,
+            cx.listener(|this, _, _, cx| {
+                this.open_assoc_dialog(cx);
+            }),
+        ));
 
         #[cfg(not(target_os = "macos"))]
         {
@@ -564,7 +578,8 @@ impl ViewRsApp {
                         locale.t(TextKey::ToolbarUpdateAvailable),
                         theme,
                     ))
-                    .h(px(24.0))
+                    .min_h(px(24.0))
+                    .py_0p5()
                     .px_2p5()
                     .mr_1()
                     .flex()
@@ -787,12 +802,12 @@ impl ViewRsApp {
                         );
                     }
                 }
-                // 剩余空白区作为系统拖拽/双击区，与左侧共享弹性空间，绝不挤压右侧按钮区。
+                // 剩余空白区作为系统拖拽/双击区，与左侧共享弹性空间，至少保留 64px 舒适拖动区。
                 let drag = div()
                     .id("titlebar-drag-region")
                     .flex_1()
                     .h_full()
-                    .min_w(px(12.0))
+                    .min_w(px(64.0))
                     .window_control_area(WindowControlArea::Drag);
                 #[cfg(not(target_os = "windows"))]
                 let drag = drag.on_mouse_down(MouseButton::Left, |event, window, _cx| {
@@ -922,7 +937,7 @@ impl ViewRsApp {
                 hud_btn(
                     "slideshow-exit-btn",
                     "icons/x.svg",
-                    locale.t(TextKey::ToolbarExitSlideshowF5),
+                    locale.t(TextKey::ToolbarExitSlideshowF6),
                     false,
                 )
                 .on_click(cx.listener(|this, _, w, cx| {
@@ -1101,7 +1116,8 @@ impl ViewRsApp {
                     .id("anim-toggle-btn")
                     .tooltip(build_tooltip(tip, self.theme))
                     .px_2()
-                    .h(px(24.0))
+                    .min_h(px(24.0))
+                    .py_0p5()
                     .flex()
                     .items_center()
                     .gap_1()
@@ -1264,7 +1280,8 @@ impl ViewRsApp {
                         locale.t(TextKey::ToolbarCycleView),
                         self.theme,
                     ))
-                    .h(px(28.0))
+                    .min_h(px(28.0))
+                    .py_0p5()
                     .w(px(56.0))
                     .flex_shrink_0()
                     .overflow_hidden()

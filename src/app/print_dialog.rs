@@ -338,7 +338,8 @@ impl ViewRsApp {
                 list = list.child(
                     div()
                         .id(("printer-item", idx))
-                        .h(px(32.0))
+                        .min_h(px(32.0))
+                        .py_0p5()
                         .px_3()
                         .flex()
                         .items_center()
@@ -788,7 +789,8 @@ impl ViewRsApp {
                         .child(
                             div()
                                 .id("print-picker-select-all")
-                                .h(px(26.0))
+                                .min_h(px(26.0))
+                                .py_0p5()
                                 .px_2p5()
                                 .flex()
                                 .items_center()
@@ -811,7 +813,8 @@ impl ViewRsApp {
                         .child(
                             div()
                                 .id("print-picker-clear")
-                                .h(px(26.0))
+                                .min_h(px(26.0))
+                                .py_0p5()
                                 .px_2p5()
                                 .flex()
                                 .items_center()
@@ -834,7 +837,8 @@ impl ViewRsApp {
                         .child(
                             div()
                                 .id("print-picker-done")
-                                .h(px(26.0))
+                                .min_h(px(26.0))
+                                .py_0p5()
                                 .px_3()
                                 .flex()
                                 .items_center()

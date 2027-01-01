@@ -379,7 +379,7 @@ pub const fn lookup(key: TextKey) -> &'static str {
         TextKey::SettingsEscToQuit => "Press Esc to Close",
         TextKey::SettingsThumbnailsEnabled => "Explorer thumbnails enabled",
         TextKey::AssocSwitch => "Switch ›",
-        TextKey::AssocOpenSystemSettings => "System Settings…",
+        TextKey::AssocOpenSystemSettings => "System Settings",
         TextKey::AssocRawFormatsSummary => "JXL · SVGZ · TGA · PNM · QOI · ICO · Large TIFF",
         TextKey::AssocAppPhotos => "Photos",
         TextKey::AssocAppPaint => "Paint",
@@ -391,9 +391,9 @@ pub const fn lookup(key: TextKey) -> &'static str {
         TextKey::ShortcutFullscreen => "Fullscreen",
         TextKey::ShortcutEdit => "Edit",
         TextKey::ViewerToolbarRestored => "Toolbar restored",
-        TextKey::ToolbarPauseSlideshowF5 => "Pause Slideshow (F5)",
-        TextKey::ToolbarSlideshowF5 => "Slideshow (F5)",
-        TextKey::ToolbarExitSlideshowF5 => "Exit Slideshow (Esc / F5)",
+        TextKey::ToolbarPauseSlideshowF6 => "Pause Slideshow (F6)",
+        TextKey::ToolbarSlideshowF6 => "Slideshow (F6)",
+        TextKey::ToolbarExitSlideshowF6 => "Exit Slideshow (Esc / F6)",
         TextKey::ToolbarRestore => "Restore",
         TextKey::ToolbarMaximize => "Maximize",
         TextKey::MetaUnknown => "Unknown",
@@ -439,5 +439,21 @@ pub const fn lookup(key: TextKey) -> &'static str {
         TextKey::WallpaperLockScreenUnsupported => {
             "Setting lock screen wallpaper is not supported on this OS"
         }
+        TextKey::SettingsTextSize => "Text Size",
+        TextKey::CommonSizeSmall => "Small",
+        TextKey::CommonSizeMedium => "Medium",
+        TextKey::CommonSizeLarge => "Large",
+        TextKey::SettingsSingleInstance => "Single Instance (Restart)",
+        TextKey::ViewerFilePathCopied => "File path copied",
+        TextKey::ShortcutCopyFilePath => "Copy File Path",
+        TextKey::MenuShowToolbar => "Show Toolbar",
+        TextKey::MenuHideToolbar => "Hide Toolbar",
+        TextKey::ViewerToolbarShown => "Toolbar shown",
+        TextKey::ViewerToolbarHiddenHint => "Toolbar hidden (press H to show)",
+        TextKey::ShortcutShowHideToolbar => "Show / Hide Toolbar",
+        TextKey::ShortcutCloseQuit => "Close Window / Quit",
+        TextKey::MenuRefresh => "Refresh",
+        TextKey::ViewerRefreshed => "Refreshed",
+        TextKey::ShortcutReloadImage => "Reload Image & Folder",
     }
 }

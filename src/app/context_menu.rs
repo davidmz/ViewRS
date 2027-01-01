@@ -170,7 +170,7 @@ impl ViewRsApp {
         };
         let est_h = if has_image {
             // 顶部快捷图标栏 + 常规菜单项 + 分隔线 + 上下内边距与边框
-            let regular_rows = if ocr_active { 14 } else { 15 };
+            let regular_rows = if ocr_active { 16 } else { 17 };
             let dividers = if ocr_active { 6 } else { 5 };
             let quick_bar_h = 34.0_f32;
             let chrome_h = 18.0_f32;
@@ -286,7 +286,8 @@ impl ViewRsApp {
                 .id(id)
                 .tooltip(build_tooltip(tip, theme))
                 .flex_1()
-                .h(px(32.0))
+                .min_h(px(32.0))
+                .py_0p5()
                 .rounded_md()
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(palette.hover_bg)))
@@ -479,6 +480,17 @@ impl ViewRsApp {
                 .child(quick_bar)
                 .child(divider())
                 .child(menu_item(
+                    "ctx-reload",
+                    "icons/rotate-cw.svg",
+                    locale.t(TextKey::MenuRefresh),
+                    "F5",
+                    false,
+                    Box::new(cx.listener(|this, _, w, cx| {
+                        this.close_context_menu(cx);
+                        this.reload_current_image(w, cx, true);
+                    })),
+                ))
+                .child(menu_item(
                     "ctx-flip-h",
                     "icons/convert.svg",
                     locale.t(TextKey::CommonFlipHorizontal),
@@ -510,6 +522,21 @@ impl ViewRsApp {
                     Box::new(cx.listener(|this, _, w, cx| {
                         this.close_context_menu(cx);
                         this.toggle_frameless_fit(w, cx);
+                    })),
+                ))
+                .child(menu_item(
+                    "ctx-toolbar",
+                    "icons/square.svg",
+                    if self.settings.toolbar_disabled() {
+                        locale.t(TextKey::MenuShowToolbar)
+                    } else {
+                        locale.t(TextKey::MenuHideToolbar)
+                    },
+                    "H",
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.toggle_toolbar(cx);
                     })),
                 ))
                 .child(menu_item(

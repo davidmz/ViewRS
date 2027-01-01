@@ -305,6 +305,7 @@ impl ViewRsApp {
                 self.thumbs.insert(new_path.clone(), thumb);
             }
             self.displayed_path = Some(new_path.clone());
+            self.current_file_sig = Self::read_file_sig(&new_path);
             if let Some(meta) = self.metadata.as_mut() {
                 meta.file_name = new_file_name.clone();
             }

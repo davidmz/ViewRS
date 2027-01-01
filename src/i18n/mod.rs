@@ -226,7 +226,7 @@ impl Locale {
 
     /// 剪贴板不可用提示。
     #[must_use]
-    pub fn fmt_clipboard_unavailable(self, err: &impl std::fmt::Display) -> String {
+    pub fn fmt_clipboard_unavailable(self, err: &(impl std::fmt::Display + ?Sized)) -> String {
         match self {
             Self::ZhCn => format!("剪贴板暂不可用：{err}"),
             Self::ZhTw => format!("剪貼簿暫不可用：{err}"),

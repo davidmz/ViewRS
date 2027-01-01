@@ -393,7 +393,7 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::SettingsEscToQuit => Some("Закрытие по Esc"),
         TextKey::SettingsThumbnailsEnabled => Some("Миниатюры Проводника включены"),
         TextKey::AssocSwitch => Some("Сменить ›"),
-        TextKey::AssocOpenSystemSettings => Some("Системные настройки…"),
+        TextKey::AssocOpenSystemSettings => Some("Системные настройки"),
         TextKey::AssocRawFormatsSummary => {
             Some("JXL · SVGZ · TGA · PNM · QOI · ICO · большие TIFF")
         }
@@ -407,9 +407,9 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::ShortcutFullscreen => Some("Полный экран"),
         TextKey::ShortcutEdit => Some("Редактировать"),
         TextKey::ViewerToolbarRestored => Some("Панель инструментов восстановлена"),
-        TextKey::ToolbarPauseSlideshowF5 => Some("Пауза слайд-шоу (F5)"),
-        TextKey::ToolbarSlideshowF5 => Some("Слайд-шоу (F5)"),
-        TextKey::ToolbarExitSlideshowF5 => Some("Выйти из слайд-шоу (Esc / F5)"),
+        TextKey::ToolbarPauseSlideshowF6 => Some("Пауза слайд-шоу (F6)"),
+        TextKey::ToolbarSlideshowF6 => Some("Слайд-шоу (F6)"),
+        TextKey::ToolbarExitSlideshowF6 => Some("Выйти из слайд-шоу (Esc / F6)"),
         TextKey::ToolbarRestore => Some("Восстановить"),
         TextKey::ToolbarMaximize => Some("Развернуть"),
         TextKey::MetaUnknown => Some("Неизвестно"),
@@ -455,6 +455,22 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::WallpaperLockScreenUnsupported => {
             Some("Установка экрана блокировки не поддерживается в этой ОС")
         }
+        TextKey::SettingsTextSize => Some("Размер текста"),
+        TextKey::CommonSizeSmall => Some("Малый"),
+        TextKey::CommonSizeMedium => Some("Средний"),
+        TextKey::CommonSizeLarge => Some("Крупный"),
+        TextKey::SettingsSingleInstance => Some("Один экземпляр (после перезапуска)"),
+        TextKey::ViewerFilePathCopied => Some("Путь к файлу скопирован"),
+        TextKey::ShortcutCopyFilePath => Some("Копировать путь к файлу"),
+        TextKey::MenuShowToolbar => Some("Показать панель инструментов"),
+        TextKey::MenuHideToolbar => Some("Скрыть панель инструментов"),
+        TextKey::ViewerToolbarShown => Some("Панель инструментов показана"),
+        TextKey::ViewerToolbarHiddenHint => Some("Панель скрыта (H — показать)"),
+        TextKey::ShortcutShowHideToolbar => Some("Показать / скрыть панель"),
+        TextKey::ShortcutCloseQuit => Some("Закрыть окно / выйти"),
+        TextKey::MenuRefresh => Some("Обновить"),
+        TextKey::ViewerRefreshed => Some("Обновлено"),
+        TextKey::ShortcutReloadImage => Some("Перезагрузить изображение и папку"),
         _ => None,
     }
 }

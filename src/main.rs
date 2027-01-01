@@ -17,6 +17,7 @@ mod print;
 mod raw_preview;
 mod scanner;
 mod settings;
+mod single_instance;
 mod updater;
 mod viewer;
 mod wallpaper;
@@ -99,6 +100,9 @@ fn effective_work_area(
 
 const WINDOW_MIN_WIDTH: f32 = 560.0;
 const WINDOW_MIN_HEIGHT: f32 = 420.0;
+/// 底层窗口最小尺寸与无边框贴图模式保持一致，避免超长竖图/全景图被系统强行撑出大黑边。
+const FRAMELESS_MIN_WIDTH: f32 = 160.0;
+const FRAMELESS_MIN_HEIGHT: f32 = 96.0;
 
 /// 将窗口矩形收缩并平移至目标显示器的可见工作区内，防止换到小屏/低分辨率屏幕时超出显示。
 fn clamp_bounds_to_work_area(
@@ -313,6 +317,15 @@ fn main() {
     let initial_path: Option<PathBuf> = env::args_os().nth(1).map(PathBuf::from);
     // 仅在启动阶段读取一次设置并复用，避免主线程重复读盘。
     let startup_settings = settings::load_settings();
+    #[cfg(not(target_os = "macos"))]
+    let single_instance_server = if startup_settings.single_instance {
+        if single_instance::try_forward_to_existing(initial_path.as_deref()) {
+            return;
+        }
+        single_instance::start_server()
+    } else {
+        None
+    };
 
     // 若命令行携带图片文件，立即在后台线程与窗口初始化并行预解码，
     // 既让主线程毫秒级进入系统消息循环（消除 Windows 启动鼠标蓝圈），又实现首帧零延迟上屏。
@@ -359,6 +372,9 @@ fn main() {
 
     app.run(move |cx: &mut App| {
         actions::register_keybindings(cx);
+        cx.on_action(|_: &actions::QuitApp, cx| {
+            cx.quit();
+        });
 
         let (window_bounds, display_id) = resolve_startup_window_bounds(
             startup_settings.startup_window_mode,
@@ -368,7 +384,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
             display_id,
-            window_min_size: Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))),
+            window_min_size: Some(size(px(FRAMELESS_MIN_WIDTH), px(FRAMELESS_MIN_HEIGHT))),
             titlebar: Some(TitlebarOptions {
                 title: Some("ViewRS".into()),
                 appears_transparent: true,
@@ -423,6 +439,32 @@ fn main() {
                             app.open_path(&path, window, cx);
                         }
                     });
+                }
+                #[cfg(not(target_os = "macos"))]
+                if let Some(server) = single_instance_server {
+                    cx.spawn(async move |cx: &mut AsyncApp| {
+                        loop {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(100))
+                                .await;
+                            loop {
+                                match server.receiver.try_recv() {
+                                    Ok(maybe_path) => {
+                                        let _ = handle.update(cx, |app, window, cx| {
+                                            if let Some(path) = maybe_path {
+                                                app.open_or_queue_path(path, window, cx);
+                                            }
+                                            window.activate_window();
+                                        });
+                                        cx.update(|cx| cx.activate(true));
+                                    }
+                                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                                }
+                            }
+                        }
+                    })
+                    .detach();
                 }
             }
             Err(err) => log::error!("打开 ViewRS 主窗口失败：{err}"),

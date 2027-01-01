@@ -1,5 +1,6 @@
 //! 设置中心「外观与显示」及「浏览与播放」标签页。
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, Div, FontWeight, InteractiveElement, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px, rgb, svg,
@@ -47,7 +48,8 @@ impl ViewRsApp {
             lang_chips = lang_chips.child(
                 div()
                     .id(("settings-lang", i))
-                    .h(px(26.0))
+                    .min_h(px(26.0))
+                    .py_0p5()
                     .px_2()
                     .whitespace_nowrap()
                     .rounded_md()
@@ -106,7 +108,8 @@ impl ViewRsApp {
             toolbar_hide_chips = toolbar_hide_chips.child(
                 div()
                     .id(("settings-toolbarhide", i))
-                    .h(px(26.0))
+                    .min_h(px(26.0))
+                    .py_0p5()
                     .px_2p5()
                     .rounded_md()
                     .cursor_pointer()
@@ -176,7 +179,8 @@ impl ViewRsApp {
             nav_chips = nav_chips.child(
                 div()
                     .id(("settings-navhide", i))
-                    .h(px(26.0))
+                    .min_h(px(26.0))
+                    .py_0p5()
                     .px_2p5()
                     .rounded_md()
                     .cursor_pointer()
@@ -316,7 +320,8 @@ impl ViewRsApp {
                                         .child(
                                             div()
                                                 .id("settings-theme-dark")
-                                                .h(px(24.0))
+                                                .min_h(px(24.0))
+                                                .py_0p5()
                                                 .px_3()
                                                 .rounded_md()
                                                 .cursor_pointer()
@@ -349,7 +354,8 @@ impl ViewRsApp {
                                         .child(
                                             div()
                                                 .id("settings-theme-light")
-                                                .h(px(24.0))
+                                                .min_h(px(24.0))
+                                                .py_0p5()
                                                 .px_3()
                                                 .rounded_md()
                                                 .cursor_pointer()
@@ -381,6 +387,88 @@ impl ViewRsApp {
                                         ),
                                 ),
                         )
+                        .child(cell_divider())
+                        .child({
+                            let cur_font = self.settings.ui_font_scale;
+                            let mut font_seg = div()
+                                .p(px(2.0))
+                                .rounded_lg()
+                                .bg(rgb(palette.canvas_bg))
+                                .border_1()
+                                .border_color(rgb(palette.border_color))
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(2.0));
+                            for (i, scale) in
+                                crate::settings::UiFontScale::ALL.into_iter().enumerate()
+                            {
+                                let active = cur_font == scale;
+                                font_seg = font_seg.child(
+                                    div()
+                                        .id(("settings-font-scale", i))
+                                        .min_h(px(26.0))
+                                        .px_3()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(rgb(if active {
+                                            palette.active_bg
+                                        } else {
+                                            palette.canvas_bg
+                                        }))
+                                        .text_xs()
+                                        .font_weight(if active {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(rgb(if active {
+                                            palette.accent
+                                        } else {
+                                            palette.text_muted
+                                        }))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.settings.ui_font_scale = scale;
+                                            window.set_rem_size(px(scale.rem_size_px()));
+                                            this.persist_settings();
+                                            cx.notify();
+                                        }))
+                                        .child(locale.t(scale.label_key())),
+                                );
+                            }
+                            div()
+                                .min_h(px(48.0))
+                                .py_2()
+                                .px_4()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2p5()
+                                        .child(
+                                            svg()
+                                                .path("icons/scan-text.svg")
+                                                .size(px(15.0))
+                                                .text_color(rgb(palette.text_muted)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(palette.text_primary))
+                                                .child(locale.t(TextKey::SettingsTextSize)),
+                                        ),
+                                )
+                                .child(font_seg)
+                        })
                         .child(cell_divider())
                         .child(
                             div()
@@ -508,7 +596,8 @@ impl ViewRsApp {
                                         count_chips = count_chips.child(
                                             div()
                                                 .id(("settings-filmstrip-count", i))
-                                                .h(px(26.0))
+                                                .min_h(px(26.0))
+                                                .py_0p5()
                                                 .px_2p5()
                                                 .rounded_md()
                                                 .border_1()
@@ -590,7 +679,8 @@ impl ViewRsApp {
                                         pos_chips = pos_chips.child(
                                             div()
                                                 .id(("settings-toolbar-pos", i))
-                                                .h(px(26.0))
+                                                .min_h(px(26.0))
+                                                .py_0p5()
                                                 .px_3()
                                                 .rounded_md()
                                                 .cursor_pointer()
@@ -705,7 +795,8 @@ impl ViewRsApp {
                                         wake_chips = wake_chips.child(
                                             div()
                                                 .id(("settings-toolbar-wake", i))
-                                                .h(px(26.0))
+                                                .min_h(px(26.0))
+                                                .py_0p5()
                                                 .px_2p5()
                                                 .whitespace_nowrap()
                                                 .rounded_md()
@@ -789,7 +880,8 @@ impl ViewRsApp {
                                         opacity_chips = opacity_chips.child(
                                             div()
                                                 .id(("settings-toolbar-opacity", i))
-                                                .h(px(26.0))
+                                                .min_h(px(26.0))
+                                                .py_0p5()
                                                 .px_2p5()
                                                 .whitespace_nowrap()
                                                 .rounded_md()
@@ -903,7 +995,8 @@ impl ViewRsApp {
                                         startup_chips = startup_chips.child(
                                             div()
                                                 .id(("settings-startup-win", i))
-                                                .h(px(26.0))
+                                                .min_h(px(26.0))
+                                                .py_0p5()
                                                 .px_2()
                                                 .whitespace_nowrap()
                                                 .rounded_md()
@@ -978,7 +1071,8 @@ impl ViewRsApp {
             slide_chips = slide_chips.child(
                 div()
                     .id(("settings-slide-sec", i))
-                    .h(px(26.0))
+                    .min_h(px(26.0))
+                    .py_0p5()
                     .px_2p5()
                     .rounded_md()
                     .cursor_pointer()
@@ -1081,7 +1175,8 @@ impl ViewRsApp {
             zoom_chips = zoom_chips.child(
                 div()
                     .id(("settings-zoom-step", i))
-                    .h(px(26.0))
+                    .min_h(px(26.0))
+                    .py_0p5()
                     .px_2p5()
                     .rounded_md()
                     .cursor_pointer()
@@ -1132,7 +1227,8 @@ impl ViewRsApp {
             trans_chips = trans_chips.child(
                 div()
                     .id(("settings-trans-mode", i))
-                    .h(px(26.0))
+                    .min_h(px(26.0))
+                    .py_0p5()
                     .px_2p5()
                     .rounded_md()
                     .cursor_pointer()
@@ -1223,7 +1319,7 @@ impl ViewRsApp {
                                                 div()
                                                     .text_xs()
                                                     .text_color(rgb(palette.text_muted))
-                                                    .child("F5"),
+                                                    .child("F6"),
                                             ),
                                     )
                                     .child(slide_chips),
@@ -1296,6 +1392,51 @@ impl ViewRsApp {
                             .overflow_hidden()
                             .flex()
                             .flex_col()
+                            .when(!cfg!(target_os = "macos"), |card| {
+                                card.child(
+                                    div()
+                                        .min_h(px(48.0))
+                                        .py_2()
+                                        .px_4()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2p5()
+                                                .child(
+                                                    svg()
+                                                        .path("icons/square.svg")
+                                                        .size(px(15.0))
+                                                        .text_color(rgb(palette.text_muted)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(palette.text_primary))
+                                                        .child(
+                                                            locale
+                                                                .t(TextKey::SettingsSingleInstance),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(switch_pill(
+                                            "settings-single-instance-toggle",
+                                            self.settings.single_instance,
+                                            |this, _, cx| {
+                                                this.settings.single_instance =
+                                                    !this.settings.single_instance;
+                                                this.persist_settings();
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                                .child(cell_divider())
+                            })
                             .child(
                                 div()
                                     .min_h(px(48.0))
@@ -1338,7 +1479,8 @@ impl ViewRsApp {
                                             .child(
                                                 div()
                                                     .id("settings-sort-dropdown-btn")
-                                                    .h(px(28.0))
+                                                    .min_h(px(28.0))
+                                                    .py_0p5()
                                                     .w(px(120.0))
                                                     .px_3()
                                                     .rounded_md()
@@ -1610,7 +1752,8 @@ impl ViewRsApp {
                                             wheel_chips = wheel_chips.child(
                                                 div()
                                                     .id(("settings-wheel-act", i))
-                                                    .h(px(26.0))
+                                                    .min_h(px(26.0))
+                                                    .py_0p5()
                                                     .px_2p5()
                                                     .whitespace_nowrap()
                                                     .rounded_md()
@@ -1694,7 +1837,8 @@ impl ViewRsApp {
                                             mid_chips = mid_chips.child(
                                                 div()
                                                     .id(("settings-middle-act", i))
-                                                    .h(px(26.0))
+                                                    .min_h(px(26.0))
+                                                    .py_0p5()
                                                     .px_2p5()
                                                     .whitespace_nowrap()
                                                     .rounded_md()

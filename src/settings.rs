@@ -408,6 +408,59 @@ impl StartupWindowMode {
     }
 }
 
+/// 界面全局文字大小档位（通过 GPUI `window.set_rem_size` 等比缩放所有 `rem` 字号与间距）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UiFontScale {
+    /// 小（紧凑，原 12px `text_xs`）。
+    Small,
+    /// 中（默认，约 13.1px，接近 Windows 11 / macOS 系统 UI 字号且不挤压控件）。
+    #[default]
+    Medium,
+    /// 大（约 14.25px）。
+    Large,
+}
+
+impl UiFontScale {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    #[must_use]
+    pub const fn rem_size_px(self) -> f32 {
+        match self {
+            Self::Small => 16.0,
+            Self::Medium => 17.0,
+            Self::Large => 18.5,
+        }
+    }
+
+    #[must_use]
+    pub const fn label_key(self) -> TextKey {
+        match self {
+            Self::Small => TextKey::CommonSizeSmall,
+            Self::Medium => TextKey::CommonSizeMedium,
+            Self::Large => TextKey::CommonSizeLarge,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "small" => Some(Self::Small),
+            "medium" | "normal" | "default" => Some(Self::Medium),
+            "large" | "xlarge" | "extra_large" | "extra-large" => Some(Self::Large),
+            _ => None,
+        }
+    }
+}
+
 /// 持久化记录的上次窗口矩形（逻辑像素）与最大化状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SavedWindowBounds {
@@ -508,6 +561,8 @@ pub struct AppSettings {
     pub saved_window_bounds: Option<SavedWindowBounds>,
     /// 启动后延迟 1 分钟静默自动检查更新。
     pub auto_check_updates: bool,
+    /// 单实例运行（默认关闭；开启后再次打开图片复用已有窗口，重启生效）。
+    pub single_instance: bool,
     /// 记住的上次打印纸张规格。
     pub print_paper: PaperSize,
     /// 记住的上次打印方向。
@@ -522,6 +577,8 @@ pub struct AppSettings {
     pub print_duplex: PrintDuplex,
     /// 界面语言偏好（默认跟随系统）。
     pub language: LanguagePref,
+    /// 界面全局文字大小档位（默认 `Medium`，贴近系统 UI 字号）。
+    pub ui_font_scale: UiFontScale,
 }
 
 impl Default for AppSettings {
@@ -554,6 +611,7 @@ impl Default for AppSettings {
             startup_window_mode: StartupWindowMode::Remember,
             saved_window_bounds: None,
             auto_check_updates: true,
+            single_instance: false,
             print_paper: PaperSize::A4,
             print_orientation: PrintOrientation::Auto,
             print_fit: PrintFit::Contain,
@@ -561,6 +619,7 @@ impl Default for AppSettings {
             print_color_mode: PrintColorMode::Auto,
             print_duplex: PrintDuplex::Simplex,
             language: LanguagePref::Auto,
+            ui_font_scale: UiFontScale::Medium,
         }
     }
 }
@@ -662,13 +721,15 @@ impl AppSettings {
              startup_window_mode={}\n\
              window_bounds={}\n\
              auto_check_updates={}\n\
+             single_instance={}\n\
              print_paper={}\n\
              print_orientation={}\n\
              print_fit={}\n\
              print_margin={}\n\
              print_color_mode={}\n\
              print_duplex={}\n\
-             language={}\n",
+             language={}\n\
+             ui_font_scale={}\n",
             self.dark_theme,
             self.show_checkerboard,
             self.show_filmstrip,
@@ -696,6 +757,7 @@ impl AppSettings {
             self.startup_window_mode.as_key(),
             saved_bounds,
             self.auto_check_updates,
+            self.single_instance,
             self.print_paper.as_key(),
             self.print_orientation.as_key(),
             self.print_fit.as_key(),
@@ -703,6 +765,7 @@ impl AppSettings {
             self.print_color_mode.as_key(),
             self.print_duplex.as_key(),
             self.language.as_key(),
+            self.ui_font_scale.as_key(),
         )
     }
 
@@ -880,6 +943,11 @@ impl AppSettings {
                         s.auto_check_updates = b;
                     }
                 }
+                "single_instance" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        s.single_instance = b;
+                    }
+                }
                 "print_paper" => {
                     s.print_paper = PaperSize::from_key(val);
                 }
@@ -901,6 +969,11 @@ impl AppSettings {
                 "language" => {
                     if let Some(lang) = LanguagePref::from_key(val) {
                         s.language = lang;
+                    }
+                }
+                "ui_font_scale" => {
+                    if let Some(f) = UiFontScale::from_key(val) {
+                        s.ui_font_scale = f;
                     }
                 }
                 _ => {}
@@ -1126,6 +1199,7 @@ mod tests {
                 maximized: false,
             }),
             auto_check_updates: false,
+            single_instance: true,
             print_paper: PaperSize::A3,
             print_orientation: PrintOrientation::Landscape,
             print_fit: PrintFit::Cover,
@@ -1133,6 +1207,7 @@ mod tests {
             print_color_mode: PrintColorMode::Grayscale,
             print_duplex: PrintDuplex::LongEdge,
             language: LanguagePref::JaJp,
+            ui_font_scale: UiFontScale::Large,
         };
         let ini = custom.to_ini();
         let parsed = AppSettings::from_ini(&ini);
@@ -1246,6 +1321,33 @@ mod tests {
         assert_eq!(parsed.print_color_mode, PrintColorMode::Auto);
         assert_eq!(parsed.print_duplex, PrintDuplex::Simplex);
         assert!(parsed.dark_theme);
+        assert!(!parsed.single_instance);
+        assert_eq!(parsed.ui_font_scale, UiFontScale::Medium);
+    }
+
+    #[test]
+    fn ui_font_scale_roundtrips_and_falls_back_to_medium() {
+        assert_eq!(AppSettings::default().ui_font_scale, UiFontScale::Medium);
+        for scale in UiFontScale::ALL {
+            let settings = AppSettings {
+                ui_font_scale: scale,
+                ..AppSettings::default()
+            };
+            assert_eq!(AppSettings::from_ini(&settings.to_ini()), settings);
+        }
+        assert_eq!(
+            AppSettings::from_ini("ui_font_scale=bogus\n").ui_font_scale,
+            UiFontScale::Medium
+        );
+        assert!(UiFontScale::Small.rem_size_px() < UiFontScale::Medium.rem_size_px());
+        assert!(UiFontScale::Medium.rem_size_px() < UiFontScale::Large.rem_size_px());
+    }
+
+    #[test]
+    fn single_instance_defaults_off_and_roundtrips() {
+        assert!(!AppSettings::default().single_instance);
+        assert!(AppSettings::from_ini("single_instance=true\n").single_instance);
+        assert!(!AppSettings::from_ini("single_instance=maybe\n").single_instance);
     }
 
     fn temp_settings_dir(tag: &str) -> PathBuf {

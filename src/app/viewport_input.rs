@@ -217,6 +217,7 @@ impl ViewRsApp {
         }
         self.frameless_fit_mode = false;
         self.pending_frameless_resize = false;
+        self.frameless_aspect_snap_seq = self.frameless_aspect_snap_seq.wrapping_add(1);
         self.frameless_budget_size = None;
         self.zoom_anim = None;
         if let Some((prev_w, prev_h)) = self.pre_frameless_size.take() {
@@ -264,6 +265,7 @@ impl ViewRsApp {
             let scale = window.scale_factor().max(0.5);
             let target_w_phys = (target_w * scale).round().max(160.0) as i32;
             let target_h_phys = (target_h * scale).round().max(96.0) as i32;
+            let frameless_chrome = self.frameless_fit_mode;
 
             cx.spawn_in(window, async move |this, cx| {
                 if wait_for_fullscreen_exit {
@@ -298,6 +300,7 @@ impl ViewRsApp {
                             target_w_phys,
                             target_h_phys,
                             force_center,
+                            frameless_chrome,
                         )
                     })
                     .await;
@@ -591,38 +594,7 @@ impl ViewRsApp {
             self.stop_slideshow(window, cx, true);
             return;
         }
-        if self.show_print_dialog {
-            self.close_print_dialog(cx);
-            return;
-        }
-        if self.show_export_dialog {
-            self.close_export_dialog(cx);
-            return;
-        }
-        if self.show_editor_dialog {
-            self.close_editor_dialog(cx);
-            return;
-        }
-        if self.show_whats_new {
-            self.show_whats_new = false;
-            cx.notify();
-            return;
-        }
-        if self.show_rename_dialog {
-            self.close_rename_dialog(window, cx);
-            return;
-        }
-        if self.show_trash_confirm {
-            self.close_trash_confirm(cx);
-            return;
-        }
-        if self.show_assoc_dialog {
-            if self.show_sort_dropdown {
-                self.show_sort_dropdown = false;
-                cx.notify();
-                return;
-            }
-            self.close_assoc_dialog(cx);
+        if self.dismiss_top_modal(window, cx) {
             return;
         }
         if self.context_menu_pos.is_some() {
@@ -673,6 +645,69 @@ impl ViewRsApp {
         }
     }
 
+    /// 切换工具栏显示 / 隐藏（`H` 键或右键菜单；独立于 `Esc`，避免退出全屏时误改用户偏好）。
+    pub(super) fn toggle_toolbar(&mut self, cx: &mut Context<Self>) {
+        self.mark_active();
+        let locale = self.locale();
+        if self.settings.toolbar_disabled() {
+            self.settings.toolbar_hide_secs = 0;
+            self.chrome_visible = true;
+            self.peeking_top_bar = false;
+            self.persist_settings();
+            self.show_toast(locale.t(TextKey::ViewerToolbarShown), false, cx);
+        } else {
+            self.settings.toolbar_hide_secs = crate::settings::TOOLBAR_HIDE_OFF;
+            self.chrome_visible = false;
+            self.peeking_top_bar = false;
+            self.persist_settings();
+            self.show_toast(locale.t(TextKey::ViewerToolbarHiddenHint), false, cx);
+        }
+        cx.notify();
+    }
+
+    /// 关闭当前最顶层模态弹窗；若无模态弹窗打开则返回 `false`。
+    pub(super) fn dismiss_top_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.show_print_dialog {
+            self.close_print_dialog(cx);
+            return true;
+        }
+        if self.show_export_dialog {
+            self.close_export_dialog(cx);
+            return true;
+        }
+        if self.show_editor_dialog {
+            self.close_editor_dialog(cx);
+            return true;
+        }
+        if self.show_whats_new {
+            self.show_whats_new = false;
+            cx.notify();
+            return true;
+        }
+        if self.show_rename_dialog {
+            self.close_rename_dialog(window, cx);
+            return true;
+        }
+        if self.show_trash_confirm {
+            self.close_trash_confirm(cx);
+            return true;
+        }
+        if self.show_assoc_dialog {
+            if self.show_sort_dropdown {
+                self.show_sort_dropdown = false;
+                cx.notify();
+                return true;
+            }
+            self.close_assoc_dialog(cx);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn has_modal_dialog(&self) -> bool {
         self.show_print_dialog
             || self.show_whats_new
@@ -681,6 +716,22 @@ impl ViewRsApp {
             || self.show_assoc_dialog
             || self.show_trash_confirm
             || self.show_rename_dialog
+    }
+
+    /// 异步恢复 Windows DWM 默认圆角与边框颜色（无边框贴图直接切到全屏时调用）。
+    pub(super) fn restore_dwm_chrome_async(&self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
+        {
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(err) = restore_dwm_chrome_windows() {
+                        log::warn!("{err}");
+                    }
+                })
+                .detach();
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = cx;
     }
 
     pub(super) fn on_pinch(
@@ -1138,6 +1189,63 @@ if (-not $ok) { throw 'SetWindowPos 调用失败' }
     }
 }
 
+#[cfg(target_os = "windows")]
+fn restore_dwm_chrome_windows() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = r#"
+$pidVal = [int]$env:VIEWRS_PID
+$code = @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace ViewRsDwm {
+    public static class DwmApi {
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        public static extern int DwmSetWindowAttribute(
+            IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    }
+}
+'@
+
+Add-Type -TypeDefinition $code -ErrorAction SilentlyContinue
+$hwnd = (Get-Process -Id $pidVal -ErrorAction Stop).MainWindowHandle
+if ($hwnd -eq [IntPtr]::Zero) { throw '未找到主窗口句柄' }
+
+$cornerPref = 0
+$borderColor = [int]-1
+try { [void][ViewRsDwm.DwmApi]::DwmSetWindowAttribute($hwnd, 33, [ref]$cornerPref, 4) } catch {}
+try { [void][ViewRsDwm.DwmApi]::DwmSetWindowAttribute($hwnd, 34, [ref]$borderColor, 4) } catch {}
+"#;
+
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .env("VIEWRS_PID", std::process::id().to_string())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|err| format!("恢复窗口边框属性调用失败：{err}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let msg = stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("恢复窗口边框属性失败");
+        return Err(format!("恢复窗口边框属性失败：{msg}"));
+    }
+    Ok(())
+}
+
 /// Windows 端零 `unsafe` 原子还原最大化并按目标物理客户区尺寸定位窗口：
 /// - 若处于最大化状态则先调用 `ShowWindow(SW_RESTORE)` 还原，不再拦截用户操作；
 /// - 普通状态下围绕当前窗口中心点缩放；
@@ -1147,6 +1255,7 @@ fn restore_and_position_window_windows(
     target_client_w: i32,
     target_client_h: i32,
     force_center: bool,
+    frameless_chrome: bool,
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
@@ -1157,6 +1266,7 @@ $pidVal = [int]$env:VIEWRS_PID
 $targetClientW = [Math]::Max(160, [int]$env:VIEWRS_TARGET_W)
 $targetClientH = [Math]::Max(96, [int]$env:VIEWRS_TARGET_H)
 $forceCenter = $env:VIEWRS_FORCE_CENTER -eq '1'
+$framelessChrome = $env:VIEWRS_FRAMELESS_CHROME -eq '1'
 
 $code = @'
 using System;
@@ -1211,6 +1321,10 @@ namespace ViewRsWin {
         public static extern bool SetWindowPos(
             IntPtr hWnd, IntPtr hWndInsertAfter,
             int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        public static extern int DwmSetWindowAttribute(
+            IntPtr hwnd, int attr, ref int attrValue, int attrSize);
     }
 }
 '@
@@ -1226,6 +1340,12 @@ if ($wasZoomed) {
     [void][ViewRsWin.BoundsApi]::ShowWindow($hwnd, 9)
     Start-Sleep -Milliseconds 25
 }
+
+# Windows 11 DWM: 无边框贴图模式下隐藏 1px 系统亮边并取消圆角裁剪，退出时恢复默认。
+$cornerPref = if ($framelessChrome) { 1 } else { 0 }
+$borderColor = if ($framelessChrome) { [int]-2 } else { [int]-1 }
+try { [void][ViewRsWin.BoundsApi]::DwmSetWindowAttribute($hwnd, 33, [ref]$cornerPref, 4) } catch {}
+try { [void][ViewRsWin.BoundsApi]::DwmSetWindowAttribute($hwnd, 34, [ref]$borderColor, 4) } catch {}
 
 $mon = [ViewRsWin.BoundsApi]::MonitorFromWindow($hwnd, 2)
 $mi = New-Object ViewRsWin.MONITORINFO
@@ -1291,6 +1411,10 @@ if (-not $ok) { throw 'SetWindowPos 调用失败' }
         .env("VIEWRS_TARGET_W", target_client_w.to_string())
         .env("VIEWRS_TARGET_H", target_client_h.to_string())
         .env("VIEWRS_FORCE_CENTER", if force_center { "1" } else { "0" })
+        .env(
+            "VIEWRS_FRAMELESS_CHROME",
+            if frameless_chrome { "1" } else { "0" },
+        )
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|err| format!("窗口定位调用失败：{err}"))?;
