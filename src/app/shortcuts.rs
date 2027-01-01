@@ -149,6 +149,10 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 tokens: &[Literal("R"), Slash, Combo("{SHIFT}+R")],
             },
             ShortcutEntry {
+                label: TextKey::ShortcutFlipHorizontalVertical,
+                tokens: &[Combo("{SHIFT}+H"), Slash, Combo("{SHIFT}+V")],
+            },
+            ShortcutEntry {
                 label: TextKey::ShortcutFullscreen,
                 tokens: &[Literal("F"), Slash, Literal("F11")],
             },

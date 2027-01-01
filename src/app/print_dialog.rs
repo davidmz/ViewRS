@@ -150,7 +150,7 @@ impl ViewRsApp {
         }
     }
 
-    fn submit_print_job(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn submit_print_job(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.print_submitting {
             return;
         }

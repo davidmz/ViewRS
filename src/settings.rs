@@ -32,6 +32,48 @@ pub const NAV_BUTTONS_OFF: u64 = u64::MAX;
 /// 可选的左右切换按钮显示策略（窗口与全屏统一生效：`NAV_BUTTONS_OFF` 表示不显示，`0` 表示常驻）。
 pub const NAV_BUTTONS_HIDE_OPTIONS: &[u64] = &[NAV_BUTTONS_OFF, 2, 3, 5, 0];
 
+/// 打开或手动切换图片时的默认缩放策略。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageOpenZoom {
+    /// 适应窗口（默认）。
+    #[default]
+    FitWindow,
+    /// 1:1 实际尺寸。
+    ActualSize,
+    /// 沿用上次的缩放倍率。
+    Remember,
+}
+
+impl ImageOpenZoom {
+    pub const ALL: &'static [Self] = &[Self::FitWindow, Self::ActualSize, Self::Remember];
+
+    #[must_use]
+    pub const fn label(self, locale: Locale) -> &'static str {
+        match self {
+            Self::FitWindow => locale.t(TextKey::CommonFitToWindow),
+            Self::ActualSize => locale.t(TextKey::SettingsZoomOneToOne),
+            Self::Remember => locale.t(TextKey::SettingsZoomLastChoice),
+        }
+    }
+
+    const fn as_key(self) -> &'static str {
+        match self {
+            Self::FitWindow => "fit",
+            Self::ActualSize => "actual",
+            Self::Remember => "remember",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "fit" => Some(Self::FitWindow),
+            "actual" => Some(Self::ActualSize),
+            "remember" => Some(Self::Remember),
+            _ => None,
+        }
+    }
+}
+
 /// 切图过渡动画模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TransitionMode {
@@ -432,6 +474,10 @@ pub struct AppSettings {
     pub sort_ascending: bool,
     /// 未放大时是否允许在窗口内自由拖动图片（关闭时仅图片超出窗口才可拖动）。
     pub free_drag_image: bool,
+    /// 开图默认缩放策略，默认适应窗口。
+    pub image_open_zoom: ImageOpenZoom,
+    /// 上次缩放倍率的千分值；0 表示适应窗口，5–10000 表示 0.5%–1000%。
+    pub remembered_zoom_milli: u32,
     /// 滚轮单次缩放步进百分比（10–25）。
     pub wheel_zoom_percent: u8,
     /// 打开 GIF / WebP 动图时是否自动播放。
@@ -491,6 +537,8 @@ impl Default for AppSettings {
             sort_field: SortField::Name,
             sort_ascending: true,
             free_drag_image: true,
+            image_open_zoom: ImageOpenZoom::FitWindow,
+            remembered_zoom_milli: 0,
             wheel_zoom_percent: 12,
             anim_auto_play: true,
             toolbar_hide_secs: 0,
@@ -597,6 +645,8 @@ impl AppSettings {
              sort_field={}\n\
              sort_ascending={}\n\
              free_drag_image={}\n\
+             image_open_zoom={}\n\
+             remembered_zoom_milli={}\n\
              wheel_zoom_percent={}\n\
              anim_auto_play={}\n\
              toolbar_hide_secs={}\n\
@@ -629,6 +679,8 @@ impl AppSettings {
             self.sort_field.as_key(),
             self.sort_ascending,
             self.free_drag_image,
+            self.image_open_zoom.as_key(),
+            self.remembered_zoom_milli,
             self.wheel_zoom_percent,
             self.anim_auto_play,
             toolbar_hide,
@@ -734,6 +786,16 @@ impl AppSettings {
                     if let Ok(b) = val.parse::<bool>() {
                         s.free_drag_image = b;
                     }
+                }
+                "image_open_zoom" => {
+                    s.image_open_zoom = ImageOpenZoom::from_key(val).unwrap_or_default();
+                }
+                "remembered_zoom_milli" => {
+                    s.remembered_zoom_milli = val
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| *n == 0 || (5..=10000).contains(n))
+                        .unwrap_or_default();
                 }
                 "wheel_zoom_percent" => {
                     if let Ok(n) = val.parse::<u8>() {
@@ -1041,6 +1103,8 @@ mod tests {
             sort_field: SortField::Modified,
             sort_ascending: false,
             free_drag_image: false,
+            image_open_zoom: ImageOpenZoom::Remember,
+            remembered_zoom_milli: 1250,
             wheel_zoom_percent: 20,
             anim_auto_play: false,
             toolbar_hide_secs: 3,
@@ -1075,6 +1139,31 @@ mod tests {
         assert_eq!(parsed, custom);
         assert_eq!(parsed.toolbar_hide_timeout(), Some(Duration::from_secs(3)));
         assert!((parsed.wheel_zoom_factor() - 1.20).abs() < 1e-5);
+    }
+
+    #[test]
+    fn image_open_zoom_roundtrips_and_defaults_safely() {
+        for &mode in ImageOpenZoom::ALL {
+            for remembered_zoom_milli in [0, 5, 1000, 1250, 10000] {
+                let settings = AppSettings {
+                    image_open_zoom: mode,
+                    remembered_zoom_milli,
+                    ..AppSettings::default()
+                };
+                assert_eq!(AppSettings::from_ini(&settings.to_ini()), settings);
+            }
+        }
+        for ini in [
+            "",
+            "image_open_zoom=unknown\nremembered_zoom_milli=invalid\n",
+            "image_open_zoom=\nremembered_zoom_milli=-1\n",
+            "remembered_zoom_milli=4\n",
+            "remembered_zoom_milli=10001\n",
+        ] {
+            let settings = AppSettings::from_ini(ini);
+            assert_eq!(settings.image_open_zoom, ImageOpenZoom::FitWindow);
+            assert_eq!(settings.remembered_zoom_milli, 0);
+        }
     }
 
     #[test]

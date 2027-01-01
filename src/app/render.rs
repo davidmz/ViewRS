@@ -14,11 +14,12 @@ use super::motion::{CHROME_HIDE_MS, CHROME_REVEAL_MS, INFO_PANEL_MS};
 use super::theme::{TOP_BAR_HEIGHT, ThemeMode, ThemePalette, transition_duration_ms};
 use super::widgets::build_tooltip;
 use crate::actions::{
-    ActualSize, ConfirmDialog, CopyImage, Escape, FirstImage, FitWindow, LastImage, NextImage,
-    OpenAssociations, OpenEditor, OpenExport, OpenExternalEditor, OpenFile, OpenFolder, PrevImage,
-    PrintImage, RenameFile, RotateCcw, RotateCw, RunOcr, SelectAllText, ToggleAlwaysOnTop,
-    ToggleAnimation, ToggleCheckerboard, ToggleFilmstrip, ToggleFramelessFit, ToggleFullscreen,
-    ToggleInfo, ToggleSlideshow, ToggleTheme, TrashImage, ZoomIn, ZoomOut,
+    ActualSize, CloseWindow, ConfirmDialog, CopyImage, Escape, FirstImage, FitWindow,
+    FlipHorizontal, FlipVertical, LastImage, NextImage, OpenAssociations, OpenEditor, OpenExport,
+    OpenExternalEditor, OpenFile, OpenFolder, PrevImage, PrintImage, RenameFile, RotateCcw,
+    RotateCw, RunOcr, SelectAllText, ToggleAlwaysOnTop, ToggleAnimation, ToggleCheckerboard,
+    ToggleFilmstrip, ToggleFramelessFit, ToggleFullscreen, ToggleInfo, ToggleSlideshow,
+    ToggleTheme, TrashImage, ZoomIn, ZoomOut,
 };
 use crate::cache::THUMBNAIL_MAX_EDGE;
 use crate::decoder::Rotation;
@@ -430,6 +431,16 @@ impl Render for ViewRsApp {
                     this.rotate_current(Rotation::Ccw90, w, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &FlipHorizontal, _, cx| {
+                if !this.has_modal_dialog() {
+                    this.flip_current(true, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FlipVertical, _, cx| {
+                if !this.has_modal_dialog() {
+                    this.flip_current(false, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleFullscreen, w, cx| {
                 if this.has_modal_dialog() {
                     return;
@@ -449,10 +460,38 @@ impl Render for ViewRsApp {
                     this.toggle_slideshow(w, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &CloseWindow, w, cx| {
+                // 打开图片时按 Cmd/Ctrl+W 先回到启动拖放页并保留窗口；空状态再关闭窗口。
+                if !this.files.is_empty()
+                    || this.current_image.is_some()
+                    || this.load_error.is_some()
+                {
+                    this.close_current_session(w, cx);
+                } else {
+                    this.save_window_state(w);
+                    w.remove_window();
+                }
+            }))
             .on_action(cx.listener(|this, _: &Escape, w, cx| this.handle_escape(w, cx)))
             .on_action(cx.listener(|this, _: &ConfirmDialog, w, cx| {
-                if this.show_trash_confirm {
+                if this.show_rename_dialog {
+                    // IME 组字态下（存在未上屏 marked_text）按回车用于上屏，跳过确认提交。
+                    if this.rename_marked_range.is_none() {
+                        this.confirm_rename(w, cx);
+                    }
+                } else if this.show_trash_confirm {
                     this.confirm_trash_current(w, cx);
+                } else if this.show_editor_dialog || this.show_whats_new || this.show_assoc_dialog {
+                    // 顶层非确认类弹窗（编辑/更新日志/设置）覆盖打印与导出弹窗时，忽略 Enter。
+                } else if this.show_print_dialog {
+                    if this.print_show_picker {
+                        this.print_show_picker = false;
+                        cx.notify();
+                    } else {
+                        this.submit_print_job(w, cx);
+                    }
+                } else if this.show_export_dialog {
+                    this.submit_export_job(false, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CopyImage, _, cx| {
@@ -699,12 +738,13 @@ impl Render for ViewRsApp {
                         img_h * self.viewport.zoom(),
                         self.viewport.pan_x(),
                         self.viewport.pan_y(),
-                        // 使用唯一键 (当前索引, 旋转次数, 代理/原图标志) 避免 GPUI 复用旧布局或纹理节点。
+                        // 使用唯一键 (当前索引, 旋转次数, 翻转状态, 代理/原图标志) 避免 GPUI 复用旧布局或纹理节点。
                         (
                             "image-frame",
-                            self.current_index.wrapping_mul(8)
+                            self.current_index.wrapping_mul(16)
                                 + usize::from(self.rotation_turns % 4)
-                                + usize::from(!image.is_proxy) * 4,
+                                + usize::from(!image.is_proxy) * 4
+                                + usize::from(self.flip_h) * 8,
                         ),
                         active_render_image,
                     )
@@ -875,6 +915,7 @@ impl Render for ViewRsApp {
                     let key = super::SharpViewportKey {
                         image_ptr: Arc::as_ptr(&image) as usize,
                         rotation_turns: self.rotation_turns % 4,
+                        flip_h: self.flip_h,
                         frame_w_phys: frame_w_phys_f.round() as i32,
                         frame_h_phys: frame_h_phys_f.round() as i32,
                         rel_l_phys: rel_l_phys as i32,

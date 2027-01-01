@@ -484,6 +484,23 @@ pub enum TextKey {
     MetaColorTypeIndexed,
     MetaColorTypeColor,
     MetaColorTypeVector,
+    // Viewer flip
+    CommonFlipHorizontal,
+    CommonFlipVertical,
+    ViewerFlippedHorizontal,
+    ViewerFlippedVertical,
+    ShortcutFlipHorizontalVertical,
+    // Default image zoom
+    SettingsImageOpenZoom,
+    SettingsZoomOneToOne,
+    SettingsZoomLastChoice,
+    // Wallpaper
+    MenuSetWallpaper,
+    MenuSetDesktopWallpaper,
+    MenuSetLockScreenWallpaper,
+    WallpaperDesktopSet,
+    WallpaperLockScreenSet,
+    WallpaperLockScreenUnsupported,
 }
 
 /// 全部文案键，供测试校验各语言覆盖率与去重。
@@ -902,4 +919,18 @@ pub const ALL: &[TextKey] = &[
     TextKey::MetaColorTypeIndexed,
     TextKey::MetaColorTypeColor,
     TextKey::MetaColorTypeVector,
+    TextKey::CommonFlipHorizontal,
+    TextKey::CommonFlipVertical,
+    TextKey::ViewerFlippedHorizontal,
+    TextKey::ViewerFlippedVertical,
+    TextKey::ShortcutFlipHorizontalVertical,
+    TextKey::SettingsImageOpenZoom,
+    TextKey::SettingsZoomOneToOne,
+    TextKey::SettingsZoomLastChoice,
+    TextKey::MenuSetWallpaper,
+    TextKey::MenuSetDesktopWallpaper,
+    TextKey::MenuSetLockScreenWallpaper,
+    TextKey::WallpaperDesktopSet,
+    TextKey::WallpaperLockScreenSet,
+    TextKey::WallpaperLockScreenUnsupported,
 ];

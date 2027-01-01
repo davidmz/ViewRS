@@ -44,7 +44,10 @@ impl ViewRsApp {
                 let cached_proxy = self.upgraded_from_proxy.as_ref().cloned().or_else(|| {
                     self.files
                         .get(self.current_index)
-                        .and_then(|p| self.cache.get_rotated(p, self.rotation_turns))
+                        .and_then(|p| {
+                            self.cache
+                                .get_transformed(p, self.rotation_turns, self.flip_h)
+                        })
                         .filter(|img| img.is_proxy)
                 });
                 if let Some(proxy) = cached_proxy {
@@ -80,11 +83,15 @@ impl ViewRsApp {
             return;
         }
         let turns = self.rotation_turns;
+        let flip_h = self.flip_h;
         self.full_res_loading_gen = Some(generation);
 
         let path_for_task = path.clone();
         let task = cx.background_executor().spawn(async move {
             let mut full = decoder::decode_file_for_display_full(&path_for_task)?;
+            if flip_h {
+                full = full.flipped(true);
+            }
             for _ in 0..(turns % 4) {
                 full = full.rotated(Rotation::Cw90);
             }
@@ -96,6 +103,7 @@ impl ViewRsApp {
             let _ = this.update(cx, |app, cx| {
                 if app.load_generation != generation
                     || app.rotation_turns != turns
+                    || app.flip_h != flip_h
                     || app.displayed_path.as_deref() != Some(path.as_path())
                     || app.viewport.mode() == FitMode::FitWindow
                 {
@@ -124,6 +132,7 @@ impl ViewRsApp {
     }
 
     fn enter_frameless_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_image_zoom();
         self.mark_active();
         self.display_scale_factor = window.scale_factor().max(1.0);
         let Some(image) = self.current_image.as_ref() else {

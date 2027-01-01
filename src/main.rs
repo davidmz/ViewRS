@@ -19,6 +19,7 @@ mod scanner;
 mod settings;
 mod updater;
 mod viewer;
+mod wallpaper;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;

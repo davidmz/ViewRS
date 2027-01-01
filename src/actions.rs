@@ -33,6 +33,10 @@ actions!(
         RotateCw,
         /// 逆时针旋转 90°。
         RotateCcw,
+        /// 水平镜像翻转当前图片。
+        FlipHorizontal,
+        /// 垂直镜像翻转当前图片。
+        FlipVertical,
         /// 切换全屏模式。
         ToggleFullscreen,
         /// 幻灯片播放 / 暂停（每 3 秒自动切换下一张）。
@@ -71,6 +75,8 @@ actions!(
         RenameFile,
         /// 切换窗口置顶（Ctrl/Cmd+T）。
         ToggleAlwaysOnTop,
+        /// 关闭当前窗口（Cmd/Ctrl+W）。
+        CloseWindow,
         /// 在确认弹窗（如删除确认框）中按 Enter 确认主操作。
         ConfirmDialog,
     ]
@@ -95,9 +101,13 @@ pub fn register_keybindings(cx: &mut App) {
     let context = Some("ViewRs");
     let modal_context = Some("ViewRsModal");
     cx.bind_keys([
-        // 模态弹窗（重命名/设置/打印/导出/编辑/删除确认等）仅保留 Esc 关闭及 Enter 确认（仅限删除确认框），彻底隔离画布单键与组合键。
+        // 模态弹窗（重命名/设置/打印/导出/编辑/删除确认等）仅保留 Esc 关闭及主/小键盘 Enter 确认，彻底隔离画布单键与组合键。
         KeyBinding::new("escape", Escape, modal_context),
         KeyBinding::new("enter", ConfirmDialog, modal_context),
+        KeyBinding::new("numpadenter", ConfirmDialog, modal_context),
+        KeyBinding::new("kp_enter", ConfirmDialog, modal_context),
+        // 关闭当前窗口（macOS Cmd+W / Windows/Linux Ctrl+W）
+        KeyBinding::new(sec!("w"), CloseWindow, context),
         // 打开文件 / 打开文件夹 / 复制 / 打印（兼容 macOS Cmd 与 Windows/Linux Ctrl）
         KeyBinding::new(sec!("o"), OpenFile, context),
         KeyBinding::new(sec!("shift-o"), OpenFolder, context),
@@ -131,6 +141,9 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new(sec!("r"), RotateCw, context),
         KeyBinding::new("shift-r", RotateCcw, context),
         KeyBinding::new(sec!("shift-r"), RotateCcw, context),
+        // 镜像翻转
+        KeyBinding::new("shift-h", FlipHorizontal, context),
+        KeyBinding::new("shift-v", FlipVertical, context),
         // 查看、全屏、幻灯片与退出
         KeyBinding::new("f", ToggleFullscreen, context),
         KeyBinding::new("f11", ToggleFullscreen, context),

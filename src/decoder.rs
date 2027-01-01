@@ -134,6 +134,27 @@ impl AnimationData {
             .collect();
         Self { frames }
     }
+
+    /// 将全部动画帧沿水平或垂直方向镜像翻转。
+    #[must_use]
+    pub fn flipped(&self, horizontal: bool) -> Self {
+        let frames = self
+            .frames
+            .iter()
+            .map(|frame| AnimationFrame {
+                render_image: flip_render_image(
+                    &frame.render_image,
+                    frame.width,
+                    frame.height,
+                    horizontal,
+                ),
+                width: frame.width,
+                height: frame.height,
+                delay: frame.delay,
+            })
+            .collect();
+        Self { frames }
+    }
 }
 
 /// 默认显示代理最长边（像素）：适应窗口浏览时大幅降低 4K/8K 原图与 GPU 纹理内存，
@@ -281,8 +302,7 @@ impl ImageStrips {
         }
     }
 
-    /// 逐片镜像翻转并按需逆序主轴切片（目前仅由单元测试覆盖）。
-    #[cfg(test)]
+    /// 将全部超长条切片沿水平或垂直方向镜像翻转，并按需逆序主轴切片。
     #[must_use]
     pub fn flipped(&self, horizontal: bool) -> Self {
         let reverse = matches!(
@@ -398,8 +418,7 @@ impl ImageTileGrid {
         }
     }
 
-    /// 逐片镜像翻转并同步重排 2D 网格索引（目前仅由单元测试覆盖）。
-    #[cfg(test)]
+    /// 逐片镜像翻转并同步重排 2D 网格索引。
     #[must_use]
     pub fn flipped(&self, horizontal: bool) -> Self {
         let mut next_tiles: Vec<Option<ImageStrip>> = vec![None; self.cols * self.rows];
@@ -496,7 +515,6 @@ impl D4Transform {
         }
     }
 
-    #[cfg(test)]
     #[inline]
     fn then_flip(self, horizontal: bool) -> Self {
         if horizontal {
@@ -594,7 +612,6 @@ impl DiskTiffSource {
         next
     }
 
-    #[cfg(test)]
     fn flipped(&self, horizontal: bool) -> Self {
         let mut next = self.clone();
         next.transform = next.transform.then_flip(horizontal);
@@ -632,7 +649,6 @@ impl SvgViewportSource {
         next
     }
 
-    #[cfg(test)]
     fn flipped(&self, horizontal: bool) -> Self {
         let mut next = self.clone();
         next.transform = next.transform.then_flip(horizontal);
@@ -815,10 +831,29 @@ impl DecodedImage {
         }
     }
 
-    /// 镜像翻转静态图及其高清视口源（目前仅由单元测试覆盖）。
-    #[cfg(test)]
+    /// 返回按水平或垂直方向镜像翻转后的新 `DecodedImage`（非破坏性视图翻转，支持单图、动图、超长条图及高清视口源）。
     #[must_use]
     pub fn flipped(&self, horizontal: bool) -> Self {
+        if let Some(anim) = &self.animation {
+            let flipped_anim = anim.flipped(horizontal);
+            if let Some(first) = flipped_anim.frames.first() {
+                return Self {
+                    render_image: Arc::clone(&first.render_image),
+                    width: first.width,
+                    height: first.height,
+                    orig_width: first.width,
+                    orig_height: first.height,
+                    is_proxy: false,
+                    format_label: self.format_label.clone(),
+                    animation: Some(Arc::new(flipped_anim)),
+                    strips: None,
+                    tile_grid: None,
+                    disk_tiff: None,
+                    #[cfg(feature = "svg")]
+                    svg_source: None,
+                };
+            }
+        }
         let render_image =
             flip_render_image(&self.render_image, self.width, self.height, horizontal);
         let strips = self
@@ -4114,7 +4149,6 @@ fn rotate_render_image(
     )
 }
 
-#[cfg(test)]
 fn flip_render_image(
     src: &RenderImage,
     width: u32,
@@ -4208,6 +4242,23 @@ mod tests {
         assert_eq!((cw.width, cw.height), (2, 4));
         let ccw = img.rotated(Rotation::Ccw90);
         assert_eq!((ccw.width, ccw.height), (2, 4));
+    }
+
+    #[test]
+    fn flip_horizontal_and_vertical_move_corner_pixels() {
+        let mut rgba = RgbaImage::from_pixel(4, 2, image::Rgba([0, 0, 0, 255]));
+        rgba.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        let img = DecodedImage::from_rgba(rgba, "PNG".to_owned());
+
+        let fh = img.flipped(true);
+        assert_eq!((fh.width, fh.height), (4, 2));
+        let fh_rgba = fh.to_rgba_image();
+        assert_eq!(*fh_rgba.get_pixel(3, 0), image::Rgba([255, 0, 0, 255]));
+
+        let fv = img.flipped(false);
+        assert_eq!((fv.width, fv.height), (4, 2));
+        let fv_rgba = fv.to_rgba_image();
+        assert_eq!(*fv_rgba.get_pixel(0, 1), image::Rgba([255, 0, 0, 255]));
     }
 
     #[test]

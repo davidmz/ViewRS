@@ -423,5 +423,21 @@ pub const fn lookup(key: TextKey) -> &'static str {
         TextKey::MetaColorTypeIndexed => "Indexed",
         TextKey::MetaColorTypeColor => "Color",
         TextKey::MetaColorTypeVector => "Vector (RGBA)",
+        TextKey::CommonFlipHorizontal => "Flip Horizontal",
+        TextKey::CommonFlipVertical => "Flip Vertical",
+        TextKey::ViewerFlippedHorizontal => "Flipped Horizontal",
+        TextKey::ViewerFlippedVertical => "Flipped Vertical",
+        TextKey::ShortcutFlipHorizontalVertical => "Flip Horizontal / Vertical",
+        TextKey::SettingsImageOpenZoom => "Default Image Zoom",
+        TextKey::SettingsZoomOneToOne => "1:1",
+        TextKey::SettingsZoomLastChoice => "Last Choice",
+        TextKey::MenuSetWallpaper => "Set as Wallpaper",
+        TextKey::MenuSetDesktopWallpaper => "Desktop Wallpaper",
+        TextKey::MenuSetLockScreenWallpaper => "Lock Screen Wallpaper",
+        TextKey::WallpaperDesktopSet => "Desktop wallpaper updated",
+        TextKey::WallpaperLockScreenSet => "Lock screen wallpaper updated",
+        TextKey::WallpaperLockScreenUnsupported => {
+            "Setting lock screen wallpaper is not supported on this OS"
+        }
     }
 }

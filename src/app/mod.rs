@@ -48,9 +48,9 @@ use crate::metadata::ImageMetadata;
 use crate::ocr::{OcrLanguage, OcrLineBox};
 use crate::print;
 use crate::scanner;
-use crate::settings::{AppSettings, ToolbarWakeMode, TransitionMode};
+use crate::settings::{AppSettings, ImageOpenZoom, ToolbarWakeMode, TransitionMode};
 use crate::updater::{self, UpdateInfo};
-use crate::viewer::Viewport;
+use crate::viewer::{FitMode, Viewport};
 
 /// 打印/导出「自选」列表每页渲染上限（防止数千张图的目录一次性构建过多节点）。
 pub(super) const PICKER_PAGE_SIZE: usize = 200;
@@ -59,6 +59,7 @@ pub(super) const PICKER_PAGE_SIZE: usize = 200;
 pub(super) struct SharpViewportKey {
     pub(super) image_ptr: usize,
     pub(super) rotation_turns: u8,
+    pub(super) flip_h: bool,
     pub(super) frame_w_phys: i32,
     pub(super) frame_h_phys: i32,
     pub(super) rel_l_phys: i32,
@@ -72,6 +73,7 @@ pub struct ViewRsApp {
     files: Vec<PathBuf>,
     current_index: usize,
     rotation_turns: u8,
+    pub(super) flip_h: bool,
     current_image: Option<Arc<DecodedImage>>,
     displayed_path: Option<PathBuf>,
     /// 放大升级为高分辨率纹理时保留原 `2048px` 显示代理，避免被预加载挤出缓存导致缩回适应窗口时无法 0ms 回切释放。
@@ -215,6 +217,9 @@ pub struct ViewRsApp {
     rename_anchor: usize,
     rename_marked_range: Option<Range<usize>>,
     rename_error: Option<String>,
+    rename_selecting: bool,
+    rename_text_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+    rename_shaped_line: std::rc::Rc<std::cell::RefCell<Option<gpui::ShapedLine>>>,
     settings: AppSettings,
     settings_tab: SettingsTab,
     settings_scroll_handle: ScrollHandle,
@@ -234,6 +239,8 @@ pub struct ViewRsApp {
     always_on_top_gen: Arc<AtomicU64>,
     wheel_flip_accum: f32,
     context_menu_pos: Option<Point<Pixels>>,
+    context_menu_wallpaper_open: bool,
+    context_menu_wallpaper_gen: u64,
 }
 
 impl Focusable for ViewRsApp {
@@ -276,6 +283,7 @@ impl ViewRsApp {
             files: Vec::new(),
             current_index: 0,
             rotation_turns: 0,
+            flip_h: false,
             current_image: None,
             displayed_path: None,
             upgraded_from_proxy: None,
@@ -424,6 +432,9 @@ impl ViewRsApp {
             rename_anchor: 0,
             rename_marked_range: None,
             rename_error: None,
+            rename_selecting: false,
+            rename_text_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
+            rename_shaped_line: std::rc::Rc::new(std::cell::RefCell::new(None)),
             settings,
             settings_tab: SettingsTab::Appearance,
             settings_scroll_handle: ScrollHandle::new(),
@@ -443,6 +454,8 @@ impl ViewRsApp {
             always_on_top_gen: Arc::new(AtomicU64::new(0)),
             wheel_flip_accum: 0.0,
             context_menu_pos: None,
+            context_menu_wallpaper_open: false,
+            context_menu_wallpaper_gen: 0,
         };
 
         if updater::consume_just_upgraded_version().is_some() {
@@ -503,6 +516,7 @@ impl ViewRsApp {
             self.filmstrip_anim_vel = 0.0;
             self.filmstrip_anim_last_tick = None;
             self.rotation_turns = 0;
+            self.flip_h = false;
             self.clear_toast(cx);
             self.mark_active();
             self.load_current_image(true, None, cx);
@@ -576,6 +590,7 @@ impl ViewRsApp {
                         app.filmstrip_anim_vel = 0.0;
                         app.filmstrip_anim_last_tick = None;
                         app.rotation_turns = 0;
+                        app.flip_h = false;
                         app.load_current_image(true, None, cx);
                         if app.show_filmstrip && app.files.len() >= 2 {
                             app.thumb_loader.schedule(&app.files, app.current_index);
@@ -628,6 +643,7 @@ impl ViewRsApp {
                         app.filmstrip_anim_vel = 0.0;
                         app.filmstrip_anim_last_tick = None;
                         app.rotation_turns = 0;
+                        app.flip_h = false;
                         app.load_current_image(true, None, cx);
                         if app.show_filmstrip && app.files.len() >= 2 {
                             app.thumb_loader.schedule(&app.files, app.current_index);
@@ -853,8 +869,9 @@ impl ViewRsApp {
                 draw_h,
                 pan_x: self.viewport.pan_x(),
                 pan_y: self.viewport.pan_y(),
-                frame_id_seed: self.current_index.wrapping_mul(8)
-                    + usize::from(self.rotation_turns % 4),
+                frame_id_seed: self.current_index.wrapping_mul(16)
+                    + usize::from(self.rotation_turns % 4)
+                    + usize::from(self.flip_h) * 8,
             });
         }
     }
@@ -897,9 +914,29 @@ impl ViewRsApp {
         }
         if reset_viewport {
             self.zoom_anim = None;
-            let (img_w, img_h) = self.image_logical_size(&decoded);
-            self.viewport
-                .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
+            let remembered = self.settings.remembered_zoom_milli;
+            let open_zoom = self.settings.image_open_zoom;
+            if self.slideshow_active
+                || self.frameless_fit_mode
+                || open_zoom == ImageOpenZoom::FitWindow
+                || (open_zoom == ImageOpenZoom::Remember && remembered == 0)
+            {
+                let (img_w, img_h) = self.image_logical_size(&decoded);
+                self.viewport
+                    .reset_fit(img_w, img_h, self.viewport_size.0, self.viewport_size.1);
+            } else {
+                let zoom = if open_zoom == ImageOpenZoom::Remember {
+                    remembered as f32 / 1000.0
+                } else {
+                    1.0
+                };
+                let mode = if (zoom - 1.0).abs() < f32::EPSILON {
+                    FitMode::ActualSize
+                } else {
+                    FitMode::Manual
+                };
+                self.viewport.set_zoom_pan_mode(zoom, 0.0, 0.0, mode);
+            }
         }
         self.displayed_path = Some(path.clone());
         if self.show_filmstrip && !self.thumbs.contains(&path) {
@@ -947,6 +984,63 @@ impl ViewRsApp {
         .detach();
     }
 
+    /// 关闭当前打开的图片/文件夹会话并回到启动拖放页，保留主窗口（`Cmd/Ctrl+W`）。
+    /// 取消全部后台加载任务并释放当前渲染纹理，避免重新打开下一组图片时产生状态残留。
+    pub(super) fn close_current_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_active();
+        self.remember_image_zoom();
+        if self.frameless_fit_mode {
+            self.exit_frameless_fit(window, false, cx);
+        }
+        self.stop_slideshow(window, cx, false);
+        self.load_generation = self.load_generation.wrapping_add(1);
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        self.scan_in_flight = false;
+        self.thumb_poll_generation = self.thumb_poll_generation.wrapping_add(1);
+        self.anim_generation = self.anim_generation.wrapping_add(1);
+        self.ocr_generation = self.ocr_generation.wrapping_add(1);
+        self.full_res_loading_gen = None;
+        self.anim_frame_idx = 0;
+
+        self.clear_active_strip_tiles(cx);
+        self.clear_sharp_viewport_tile(cx);
+        self.transition_pending = false;
+        self.transition_start = None;
+        self.clear_transition_prev(cx);
+        self.files.clear();
+        self.current_index = 0;
+        self.rotation_turns = 0;
+        self.flip_h = false;
+        self.displayed_path = None;
+        self.load_error = None;
+        self.metadata = None;
+        self.show_info = false;
+        self.show_ocr_panel = false;
+        self.ocr_loading = false;
+        self.ocr_lines.clear();
+        self.ocr_sel_anchor = None;
+        self.ocr_sel_focus = None;
+        self.ocr_selecting = false;
+        self.ocr_source_path = None;
+        self.context_menu_pos = None;
+        self.context_menu_wallpaper_open = false;
+        self.context_menu_wallpaper_gen = self.context_menu_wallpaper_gen.wrapping_add(1);
+        self.print_selected.clear();
+        self.export_selected.clear();
+        self.print_preview_cursor = 0;
+        self.export_preview_cursor = 0;
+        self.loading_preview = None;
+        self.upgraded_from_proxy = None;
+        self.zoom_anim = None;
+        self.is_dragging = false;
+        self.chrome_visible = true;
+
+        let old = self.current_image.take();
+        self.drop_current_texture_if_replaced(old, None, cx);
+        self.flush_evicted_textures(cx);
+        cx.notify();
+    }
+
     fn apply_load_error(&mut self, err: &decoder::DecodeError, cx: &mut Context<Self>) {
         let old = self.current_image.take();
         self.displayed_path = None;
@@ -969,6 +1063,8 @@ impl ViewRsApp {
         transition_dir: Option<i8>,
         cx: &mut Context<Self>,
     ) {
+        self.remember_image_zoom();
+        self.flip_h = false;
         self.load_generation = self.load_generation.wrapping_add(1);
         self.full_res_loading_gen = None;
         self.load_error = None;
@@ -1214,6 +1310,7 @@ impl ViewRsApp {
             self.last_nav_dir = dir;
             self.current_index = next;
             self.rotation_turns = 0;
+            self.flip_h = false;
             self.context_menu_pos = None;
             if self.slideshow_active {
                 self.slideshow_last_step = Instant::now();
@@ -1235,6 +1332,7 @@ impl ViewRsApp {
             self.last_nav_dir = dir;
             self.current_index = clamped;
             self.rotation_turns = 0;
+            self.flip_h = false;
             self.context_menu_pos = None;
             if self.slideshow_active {
                 self.slideshow_last_step = Instant::now();
@@ -1306,6 +1404,7 @@ impl ViewRsApp {
     }
 
     fn start_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_image_zoom();
         self.last_activity = Instant::now();
         let locale = self.locale();
         if self.files.len() <= 1 {
@@ -1562,6 +1661,51 @@ impl ViewRsApp {
         }
     }
 
+    /// 非破坏性水平或垂直镜像翻转当前查看画面（右键菜单与 `Shift+H` / `Shift+V`）。
+    pub(super) fn flip_current(&mut self, horizontal: bool, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(image) = self.current_image.as_ref().cloned() else {
+            return;
+        };
+        let Some(path) = self.files.get(self.current_index).cloned() else {
+            return;
+        };
+        self.flip_h = !self.flip_h;
+        self.rotation_turns = if horizontal {
+            (4 - (self.rotation_turns % 4)) % 4
+        } else {
+            (6 - (self.rotation_turns % 4)) % 4
+        };
+        let flipped = Arc::new(image.flipped(horizontal));
+        if let Some(proxy) = &self.upgraded_from_proxy {
+            self.upgraded_from_proxy = Some(Arc::new(proxy.flipped(horizontal)));
+        }
+        self.clear_active_strip_tiles(cx);
+        self.clear_sharp_viewport_tile(cx);
+        self.full_res_loading_gen = None;
+        self.cache
+            .insert_transformed(path, self.rotation_turns, self.flip_h, Arc::clone(&flipped));
+        let restart_anim = flipped.is_animated() && self.anim_playing;
+        let old = self.current_image.replace(flipped);
+        self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
+        self.flush_evicted_textures(cx);
+        self.on_image_changed_for_ocr(cx);
+        if restart_anim {
+            self.start_animation_loop(cx);
+        }
+        let locale = self.locale();
+        self.show_toast(
+            if horizontal {
+                locale.t(TextKey::ViewerFlippedHorizontal)
+            } else {
+                locale.t(TextKey::ViewerFlippedVertical)
+            },
+            false,
+            cx,
+        );
+        cx.notify();
+    }
+
     fn rotate_current(&mut self, direction: Rotation, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
         let Some(image) = self.current_image.as_ref().cloned() else {
@@ -1575,11 +1719,19 @@ impl ViewRsApp {
             Rotation::Cw90 => (self.rotation_turns + 1) % 4,
             Rotation::Ccw90 => (self.rotation_turns + 3) % 4,
         };
+        let flip_h = self.flip_h;
         let base_for_rotate = self.upgraded_from_proxy.take().unwrap_or(image);
-        let rotated = self
-            .cache
-            .get_or_rotate(&path, &base_for_rotate, next_turns, direction);
+        let rotated = if let Some(cached) = self.cache.get_transformed(&path, next_turns, flip_h) {
+            cached
+        } else {
+            let rotated = Arc::new(base_for_rotate.rotated(direction));
+            self.cache
+                .insert_transformed(path.clone(), next_turns, flip_h, Arc::clone(&rotated));
+            rotated
+        };
         self.rotation_turns = next_turns;
+        self.clear_active_strip_tiles(cx);
+        self.clear_sharp_viewport_tile(cx);
 
         self.zoom_anim = None;
         let (orig_w, orig_h) = self.image_logical_size(&rotated);
@@ -1632,6 +1784,16 @@ impl ViewRsApp {
         path: Option<PathBuf>,
         rotation_turns: u8,
     ) -> Option<image::RgbaImage> {
+        Self::resolve_full_image_rgba_transformed(image, path, rotation_turns, false)
+    }
+
+    /// 在后台线程解析完整 RGBA 图像（若传入图像是代理或分条大图，则重新完整解码并按规范 D4 顺序先水平翻转再顺时针旋转）。
+    pub(super) fn resolve_full_image_rgba_transformed(
+        image: Option<Arc<DecodedImage>>,
+        path: Option<PathBuf>,
+        rotation_turns: u8,
+        flip_h: bool,
+    ) -> Option<image::RgbaImage> {
         if let Some(image) = image.filter(|img| {
             !img.is_proxy
                 && img.strips.is_none()
@@ -1644,6 +1806,9 @@ impl ViewRsApp {
         }
         let path = path?;
         let mut full = decoder::decode_file_full(&path).ok()?;
+        if flip_h {
+            full = full.flipped(true);
+        }
         let turns = rotation_turns % 4;
         for _ in 0..turns {
             full = full.rotated(Rotation::Cw90);
@@ -1660,6 +1825,7 @@ impl ViewRsApp {
             return;
         };
         let turns = self.rotation_turns % 4;
+        let flip_h = self.flip_h;
         let displayed_full = if self.displayed_path.as_deref() == Some(path.as_path()) {
             self.current_image.clone()
         } else {
@@ -1668,8 +1834,12 @@ impl ViewRsApp {
         self.clipboard_copying = true;
 
         let task = cx.background_executor().spawn(async move {
-            let Some(rgba) = Self::resolve_full_image_rgba(displayed_full, Some(path), turns)
-            else {
+            let Some(rgba) = Self::resolve_full_image_rgba_transformed(
+                displayed_full,
+                Some(path),
+                turns,
+                flip_h,
+            ) else {
                 return Ok(false);
             };
             let img_data = ImageData {

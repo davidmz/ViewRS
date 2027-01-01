@@ -12,7 +12,7 @@ use std::thread;
 
 use gpui::RenderImage;
 
-use crate::decoder::{self, DecodeError, DecodedImage, Rotation};
+use crate::decoder::{self, DecodeError, DecodedImage};
 
 /// 默认最大缓存图片张数（当前 + 前后各 1 张，兼顾切图零延迟与低常驻内存）。
 pub const DEFAULT_MAX_ENTRIES: usize = 3;
@@ -34,18 +34,24 @@ pub const THUMBNAIL_MAX_EDGE: u32 = 160;
 /// 缩略图缓存最多保留的条目数，防止浏览超大目录时内存无限增长。
 const MAX_THUMB_ENTRIES: usize = 1024;
 
-/// 缓存复合键：路径与归一化旋转状态（0=0°, 1=90°, 2=180°, 3=270°）。
+/// 缓存复合键：路径、归一化旋转状态（0=0°, 1=90°, 2=180°, 3=270°）与水平翻转状态。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CacheKey {
     path: PathBuf,
     quarter_turns: u8,
+    flip_h: bool,
 }
 
 impl CacheKey {
     fn new(path: PathBuf, quarter_turns: u8) -> Self {
+        Self::new_transformed(path, quarter_turns, false)
+    }
+
+    fn new_transformed(path: PathBuf, quarter_turns: u8, flip_h: bool) -> Self {
         Self {
             path,
             quarter_turns: quarter_turns % 4,
+            flip_h,
         }
     }
 }
@@ -158,7 +164,18 @@ impl ImageCache {
     /// 读取指定路径与旋转状态的缓存图片。
     #[must_use]
     pub fn get_rotated(&self, path: &Path, quarter_turns: u8) -> Option<Arc<DecodedImage>> {
-        let key = CacheKey::new(path.to_path_buf(), quarter_turns);
+        self.get_transformed(path, quarter_turns, false)
+    }
+
+    /// 读取指定路径、旋转与水平翻转状态的缓存图片。
+    #[must_use]
+    pub fn get_transformed(
+        &self,
+        path: &Path,
+        quarter_turns: u8,
+        flip_h: bool,
+    ) -> Option<Arc<DecodedImage>> {
+        let key = CacheKey::new_transformed(path.to_path_buf(), quarter_turns, flip_h);
         let Ok(mut guard) = self.inner.lock() else {
             log::error!("图片缓存互斥锁已中毒，跳过读取");
             return None;
@@ -211,7 +228,18 @@ impl ImageCache {
 
     /// 写入（或更新）指定路径与旋转状态的缓存条目。
     pub fn insert_rotated(&self, path: PathBuf, quarter_turns: u8, img: Arc<DecodedImage>) {
-        let key = CacheKey::new(path, quarter_turns);
+        self.insert_transformed(path, quarter_turns, false, img);
+    }
+
+    /// 写入（或更新）指定路径、旋转与水平翻转状态的缓存条目。
+    pub fn insert_transformed(
+        &self,
+        path: PathBuf,
+        quarter_turns: u8,
+        flip_h: bool,
+        img: Arc<DecodedImage>,
+    ) {
+        let key = CacheKey::new_transformed(path, quarter_turns, flip_h);
         let Ok(mut guard) = self.inner.lock() else {
             log::error!("图片缓存互斥锁已中毒，跳过写入");
             return;
@@ -246,23 +274,6 @@ impl ImageCache {
         let decoded = Arc::new(decoder::decode_file(path)?);
         self.insert_rotated(path.to_path_buf(), 0, Arc::clone(&decoded));
         Ok(decoded)
-    }
-
-    /// 从当前图片旋转并写入对应旋转状态缓存（命中已缓存的旋转状态时直接复用）。
-    pub fn get_or_rotate(
-        &self,
-        path: &Path,
-        current_img: &DecodedImage,
-        target_turns: u8,
-        direction: Rotation,
-    ) -> Arc<DecodedImage> {
-        let normalized = target_turns % 4;
-        if let Some(cached) = self.get_rotated(path, normalized) {
-            return cached;
-        }
-        let rotated = Arc::new(current_img.rotated(direction));
-        self.insert_rotated(path.to_path_buf(), normalized, Arc::clone(&rotated));
-        rotated
     }
 }
 

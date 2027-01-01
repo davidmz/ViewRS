@@ -439,6 +439,22 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::MetaColorTypeIndexed => Some("Индексированный"),
         TextKey::MetaColorTypeColor => Some("Цветной"),
         TextKey::MetaColorTypeVector => Some("Вектор (RGBA)"),
+        TextKey::CommonFlipHorizontal => Some("Отразить по горизонтали"),
+        TextKey::CommonFlipVertical => Some("Отразить по вертикали"),
+        TextKey::ViewerFlippedHorizontal => Some("Отражено по горизонтали"),
+        TextKey::ViewerFlippedVertical => Some("Отражено по вертикали"),
+        TextKey::ShortcutFlipHorizontalVertical => Some("Отразить по горизонтали / вертикали"),
+        TextKey::SettingsImageOpenZoom => Some("Масштаб при открытии"),
+        TextKey::SettingsZoomOneToOne => Some("1:1"),
+        TextKey::SettingsZoomLastChoice => Some("Последний выбор"),
+        TextKey::MenuSetWallpaper => Some("Установить как обои"),
+        TextKey::MenuSetDesktopWallpaper => Some("Обои рабочего стола"),
+        TextKey::MenuSetLockScreenWallpaper => Some("Экран блокировки"),
+        TextKey::WallpaperDesktopSet => Some("Обои рабочего стола обновлены"),
+        TextKey::WallpaperLockScreenSet => Some("Экран блокировки обновлён"),
+        TextKey::WallpaperLockScreenUnsupported => {
+            Some("Установка экрана блокировки не поддерживается в этой ОС")
+        }
         _ => None,
     }
 }

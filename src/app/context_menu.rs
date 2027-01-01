@@ -13,6 +13,7 @@ use super::theme::ThemePalette;
 use super::widgets::build_tooltip;
 use crate::decoder::Rotation;
 use crate::i18n::TextKey;
+use crate::wallpaper::{self, WallpaperError, WallpaperTarget};
 
 type MenuClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
 
@@ -20,13 +21,70 @@ impl ViewRsApp {
     pub(super) fn open_context_menu(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         self.mark_active();
         self.context_menu_pos = Some(pos);
+        self.context_menu_wallpaper_open = false;
+        self.context_menu_wallpaper_gen = self.context_menu_wallpaper_gen.wrapping_add(1);
         cx.notify();
     }
 
     pub(super) fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        self.context_menu_wallpaper_open = false;
+        self.context_menu_wallpaper_gen = self.context_menu_wallpaper_gen.wrapping_add(1);
         if self.context_menu_pos.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// 鼠标离开「设为壁纸」主项或二级菜单时延时收起（防斜向移动或跨边缘间隙闪退）。
+    fn schedule_wallpaper_submenu_close(&mut self, cx: &mut Context<Self>) {
+        self.context_menu_wallpaper_gen = self.context_menu_wallpaper_gen.wrapping_add(1);
+        let close_gen = self.context_menu_wallpaper_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(260))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.context_menu_wallpaper_gen == close_gen && app.context_menu_wallpaper_open {
+                    app.context_menu_wallpaper_open = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 在后台线程将当前图片设为桌面壁纸或锁屏壁纸，避免转码或系统接口阻塞 UI。
+    fn set_wallpaper_current(&mut self, target: WallpaperTarget, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(path) = self.files.get(self.current_index).cloned() else {
+            return;
+        };
+        let task = cx
+            .background_executor()
+            .spawn(async move { wallpaper::set_wallpaper(&path, target) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                let locale = app.locale();
+                match result {
+                    Ok(()) => {
+                        let key = match target {
+                            WallpaperTarget::Desktop => TextKey::WallpaperDesktopSet,
+                            WallpaperTarget::LockScreen => TextKey::WallpaperLockScreenSet,
+                        };
+                        app.show_toast(locale.t(key), false, cx);
+                    }
+                    Err(WallpaperError::Unsupported) => {
+                        app.show_toast(locale.t(TextKey::WallpaperLockScreenUnsupported), true, cx);
+                    }
+                    Err(WallpaperError::Message(err)) => {
+                        log::warn!("设置壁纸失败: {err}");
+                        let msg = locale.fmt_wallpaper_failed(&err);
+                        app.show_toast(msg, true, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// 唤起系统原生的「打开方式」程序选择列表来打开当前图片。
@@ -102,27 +160,45 @@ impl ViewRsApp {
         let ocr_active = has_image && self.show_ocr_panel && !self.ocr_lines.is_empty();
 
         let menu_w = 236.0_f32;
-        let ocr_extra_h = if ocr_active {
-            if self.ocr_languages.len() >= 2 {
-                162.0_f32
-            } else {
-                132.0_f32
-            }
+        let rem_scale = (f32::from(window.rem_size()) / 16.0).max(1.0);
+        let row_h = 28.0_f32 * rem_scale;
+        let divider_h = 5.0_f32;
+        let ocr_rows = if ocr_active {
+            if self.ocr_languages.len() >= 2 { 5 } else { 4 }
         } else {
-            0.0_f32
+            0
         };
         let est_h = if has_image {
-            436.0_f32 + ocr_extra_h
+            // 顶部快捷图标栏 + 常规菜单项 + 分隔线 + 上下内边距与边框
+            let regular_rows = if ocr_active { 14 } else { 15 };
+            let dividers = if ocr_active { 6 } else { 5 };
+            let quick_bar_h = 34.0_f32;
+            let chrome_h = 18.0_f32;
+            quick_bar_h
+                + ((regular_rows + ocr_rows) as f32) * row_h
+                + (dividers as f32) * divider_h
+                + chrome_h
         } else {
-            118.0_f32
+            3.0_f32 * row_h + divider_h + 18.0_f32
         };
         let vp = window.viewport_size();
         let vw = f32::from(vp.width).max(menu_w + 16.0);
-        let vh = f32::from(vp.height).max(est_h + 16.0);
+        let vh = f32::from(vp.height);
         let left = f32::from(pos.x).clamp(8.0, (vw - menu_w - 8.0).max(8.0));
-        let top = f32::from(pos.y).clamp(8.0, (vh - est_h - 8.0).max(8.0));
+        let preferred_top = if f32::from(pos.y) + est_h + 8.0 > vh {
+            f32::from(pos.y) - est_h
+        } else {
+            f32::from(pos.y)
+        };
+        let top = preferred_top.clamp(8.0, (vh - est_h - 8.0).max(8.0));
 
-        let divider = || div().h(px(1.0)).my_1().mx_2().bg(rgb(palette.border_color));
+        let divider = || {
+            div()
+                .h(px(1.0))
+                .my_0p5()
+                .mx_2()
+                .bg(rgb(palette.border_color))
+        };
 
         let menu_item = |id: &'static str,
                          icon: &'static str,
@@ -138,7 +214,8 @@ impl ViewRsApp {
             let icon_fg = if danger { 0xe57373 } else { palette.text_muted };
             let mut row = div()
                 .id(id)
-                .h(px(30.0))
+                .min_h(px(28.0))
+                .py_0p5()
                 .mx_1p5()
                 .px_2p5()
                 .rounded_md()
@@ -402,6 +479,29 @@ impl ViewRsApp {
                 .child(quick_bar)
                 .child(divider())
                 .child(menu_item(
+                    "ctx-flip-h",
+                    "icons/convert.svg",
+                    locale.t(TextKey::CommonFlipHorizontal),
+                    "Shift+H",
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.flip_current(true, cx);
+                    })),
+                ))
+                .child(menu_item(
+                    "ctx-flip-v",
+                    "icons/convert.svg",
+                    locale.t(TextKey::CommonFlipVertical),
+                    "Shift+V",
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.flip_current(false, cx);
+                    })),
+                ))
+                .child(divider())
+                .child(menu_item(
                     "ctx-frameless",
                     "icons/pin.svg",
                     frameless_label,
@@ -482,6 +582,160 @@ impl ViewRsApp {
                         this.open_with_system_chooser(w, cx);
                     })),
                 ))
+                .child({
+                    let sub_open = self.context_menu_wallpaper_open;
+                    let sub_w = 188.0_f32;
+                    let open_left = left + menu_w + sub_w + 8.0 > vw;
+                    let trigger = div()
+                        .id("ctx-wallpaper-trigger")
+                        .min_h(px(28.0))
+                        .py_0p5()
+                        .mx_1p5()
+                        .px_2p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgb(if sub_open {
+                            palette.hover_bg
+                        } else {
+                            palette.surface_bg
+                        }))
+                        .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.context_menu_wallpaper_gen =
+                                    this.context_menu_wallpaper_gen.wrapping_add(1);
+                                if !this.context_menu_wallpaper_open {
+                                    this.context_menu_wallpaper_open = true;
+                                    cx.notify();
+                                }
+                            } else {
+                                this.schedule_wallpaper_submenu_close(cx);
+                            }
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.context_menu_wallpaper_gen =
+                                this.context_menu_wallpaper_gen.wrapping_add(1);
+                            this.context_menu_wallpaper_open = !this.context_menu_wallpaper_open;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2p5()
+                                .min_w_0()
+                                .child(
+                                    svg()
+                                        .path("icons/images.svg")
+                                        .size(px(14.0))
+                                        .text_color(rgb(palette.text_muted)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(palette.text_primary))
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .child(locale.t(TextKey::MenuSetWallpaper)),
+                                ),
+                        )
+                        .child(
+                            svg()
+                                .path("icons/chevron-right.svg")
+                                .size(px(12.0))
+                                .text_color(rgb(palette.text_muted)),
+                        );
+
+                    let mut wrapper = div().id("ctx-wallpaper-row").relative().child(trigger);
+
+                    if sub_open {
+                        let submenu = div()
+                            .id("ctx-wallpaper-submenu")
+                            .w(px(sub_w))
+                            .py_1p5()
+                            .rounded_xl()
+                            .bg(rgb(palette.surface_bg))
+                            .border_1()
+                            .border_color(rgb(palette.border_color))
+                            .shadow_lg()
+                            .flex()
+                            .flex_col()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                menu_item(
+                                    "ctx-wallpaper-desktop",
+                                    "icons/images.svg",
+                                    locale.t(TextKey::MenuSetDesktopWallpaper),
+                                    "",
+                                    false,
+                                    Box::new(cx.listener(|this, _, _, cx| {
+                                        this.close_context_menu(cx);
+                                        this.set_wallpaper_current(WallpaperTarget::Desktop, cx);
+                                    })),
+                                )
+                                .on_hover(cx.listener(
+                                    |this, hovered: &bool, _, _| {
+                                        if *hovered {
+                                            this.context_menu_wallpaper_gen =
+                                                this.context_menu_wallpaper_gen.wrapping_add(1);
+                                        }
+                                    },
+                                )),
+                            )
+                            .child(
+                                menu_item(
+                                    "ctx-wallpaper-lock",
+                                    "icons/square.svg",
+                                    locale.t(TextKey::MenuSetLockScreenWallpaper),
+                                    "",
+                                    false,
+                                    Box::new(cx.listener(|this, _, _, cx| {
+                                        this.close_context_menu(cx);
+                                        this.set_wallpaper_current(WallpaperTarget::LockScreen, cx);
+                                    })),
+                                )
+                                .on_hover(cx.listener(
+                                    |this, hovered: &bool, _, _| {
+                                        if *hovered {
+                                            this.context_menu_wallpaper_gen =
+                                                this.context_menu_wallpaper_gen.wrapping_add(1);
+                                        }
+                                    },
+                                )),
+                            );
+                        // 外层加 16px 重叠透明悬停桥接区，并在 hover + mouse_move 时持续保活。
+                        let bridge = div()
+                            .id("ctx-wallpaper-submenu-bridge")
+                            .absolute()
+                            .top(px(-8.0))
+                            .on_mouse_move(cx.listener(|this, _, _, _| {
+                                this.context_menu_wallpaper_gen =
+                                    this.context_menu_wallpaper_gen.wrapping_add(1);
+                            }))
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.context_menu_wallpaper_gen =
+                                        this.context_menu_wallpaper_gen.wrapping_add(1);
+                                } else {
+                                    this.schedule_wallpaper_submenu_close(cx);
+                                }
+                            }))
+                            .child(submenu);
+                        let bridge = if open_left {
+                            bridge.left(px(-sub_w - 4.0)).pr(px(16.0))
+                        } else {
+                            bridge.left(px(menu_w - 14.0)).pl(px(16.0))
+                        };
+                        wrapper = wrapper.child(bridge);
+                    }
+                    wrapper
+                })
                 .child(menu_item(
                     "ctx-export",
                     "icons/convert.svg",

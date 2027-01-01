@@ -433,6 +433,22 @@ pub const fn lookup(key: TextKey) -> Option<&'static str> {
         TextKey::MetaColorTypeIndexed => Some("インデックスカラー"),
         TextKey::MetaColorTypeColor => Some("カラー"),
         TextKey::MetaColorTypeVector => Some("ベクター (RGBA)"),
+        TextKey::CommonFlipHorizontal => Some("左右反転"),
+        TextKey::CommonFlipVertical => Some("上下反転"),
+        TextKey::ViewerFlippedHorizontal => Some("左右反転しました"),
+        TextKey::ViewerFlippedVertical => Some("上下反転しました"),
+        TextKey::ShortcutFlipHorizontalVertical => Some("左右 / 上下反転"),
+        TextKey::SettingsImageOpenZoom => Some("画像を開くときの倍率"),
+        TextKey::SettingsZoomOneToOne => Some("1:1"),
+        TextKey::SettingsZoomLastChoice => Some("前回の選択"),
+        TextKey::MenuSetWallpaper => Some("壁紙に設定"),
+        TextKey::MenuSetDesktopWallpaper => Some("デスクトップの壁紙"),
+        TextKey::MenuSetLockScreenWallpaper => Some("ロック画面の壁紙"),
+        TextKey::WallpaperDesktopSet => Some("デスクトップの壁紙に設定しました"),
+        TextKey::WallpaperLockScreenSet => Some("ロック画面の壁紙に設定しました"),
+        TextKey::WallpaperLockScreenUnsupported => {
+            Some("このOSではロック画面の壁紙設定に対応していません")
+        }
         _ => None,
     }
 }
